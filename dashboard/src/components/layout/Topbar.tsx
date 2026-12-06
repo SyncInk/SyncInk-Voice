@@ -1,127 +1,328 @@
-import { LogOut, ChevronDown, Shield, FileText, Menu } from 'lucide-react';
-import { NavLink } from 'react-router-dom';
-import { useState, useRef, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { useEffect, useRef, useState } from 'react';
+import { Link, NavLink, useLocation } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  Activity,
+  ArrowUpRight,
+  BookOpen,
+  ChevronDown,
+  FileText,
+  HelpCircle,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Scale,
+  Shield,
+  X,
+} from 'lucide-react';
 import { LOGO_URL } from '../../api';
+import { LiquidButton, LiquidCluster } from '../liquid/LiquidSurface';
+import { spring } from '../../lib/motion-tokens';
 
 interface TopbarProps {
-  user?: { username: string; avatarUrl?: string; globalName?: string | null; id?: string };
+  user?: {
+    username: string;
+    avatarUrl?: string;
+    globalName?: string | null;
+    id?: string;
+  };
   onLogout?: () => void;
   onMobileToggle?: () => void;
+  isPublic?: boolean;
 }
 
-export const Topbar = ({ user, onLogout, onMobileToggle }: TopbarProps) => {
-  const displayName = user?.globalName || user?.username || 'User';
+const PUBLIC_NAV_ITEMS = [
+  { id: 'guide', label: 'Setup Guide', to: '/guide' },
+  { id: 'status', label: 'Status', to: '/status' },
+  { id: 'faq', label: 'FAQ', to: '/faq' },
+  { id: 'privacy', label: 'Privacy', to: '/privacy' },
+  { id: 'terms', label: 'Terms', to: '/terms' },
+];
+
+export const Topbar = ({ user, onLogout, onMobileToggle, isPublic }: TopbarProps) => {
+  const { pathname } = useLocation();
   const [legalOpen, setLegalOpen] = useState(false);
+  const [mobilePublicOpen, setMobilePublicOpen] = useState(false);
   const legalRef = useRef<HTMLDivElement>(null);
 
+  const displayName = user?.globalName || user?.username || 'Member';
+
+  const activePublicId =
+    pathname.startsWith('/guide')
+      ? 'guide'
+      : pathname.startsWith('/status')
+        ? 'status'
+        : pathname.startsWith('/faq')
+          ? 'faq'
+          : pathname.startsWith('/privacy')
+            ? 'privacy'
+            : pathname.startsWith('/terms')
+              ? 'terms'
+              : '';
+
   useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
+    const handleOutside = (e: MouseEvent) => {
       if (legalRef.current && !legalRef.current.contains(e.target as Node)) {
         setLegalOpen(false);
       }
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLegalOpen(false);
+        setMobilePublicOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
   }, []);
 
-  return (
-    <header className="topbar">
-      <div className="topbar-left">
-        {onMobileToggle && (
-          <button 
-            type="button"
-            className="mobile-menu-btn" 
-            onClick={onMobileToggle} 
-            aria-label="Toggle navigation menu"
-          >
-            <Menu size={18} />
-          </button>
-        )}
-        <div className="topbar-mobile-brand">
-          <img src={LOGO_URL} alt="Syncink Voice" />
-          <span>Syncink Voice</span>
-        </div>
-      </div>
+  useEffect(() => {
+    setLegalOpen(false);
+    setMobilePublicOpen(false);
+  }, [pathname]);
 
-      <nav className="topbar-nav">
-        <a href="https://discord.gg/rB6gNZaK9u" target="_blank" rel="noopener noreferrer" className="topbar-link">Support</a>
-        <NavLink to="/faq" className={({ isActive }) => `topbar-link ${isActive ? 'active' : ''}`}>FAQ</NavLink>
-        
-        <div className="topbar-dropdown" ref={legalRef} style={{ position: 'relative' }}>
-          <button 
-            className={`topbar-link ${legalOpen ? 'active' : ''}`}
-            onClick={() => setLegalOpen(!legalOpen)}
-            style={{ display: 'flex', alignItems: 'center', gap: 4, background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'inherit', fontSize: 'inherit' }}
-          >
-            Legal <ChevronDown size={14} style={{ transform: legalOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
-          </button>
-          
-          <AnimatePresence>
-            {legalOpen && (
-              <motion.div 
-                key="legal-dropdown-menu"
-                initial={{ opacity: 0, y: -10, scale: 0.95 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -10, scale: 0.95 }}
-                transition={{ duration: 0.2, ease: "easeOut" }}
-                style={{ 
-                  position: 'absolute', top: '100%', left: 0, marginTop: 8, 
-                  background: 'rgba(14, 10, 26, 0.75)', backdropFilter: 'blur(16px)', WebkitBackdropFilter: 'blur(16px)', border: '1px solid var(--border)', 
-                  borderRadius: '12px', padding: 6, minWidth: 180, 
-                  display: 'flex', flexDirection: 'column', gap: 4, zIndex: 100, 
-                  boxShadow: '0 10px 40px rgba(0,0,0,0.6)' 
+  const showPublicNav = Boolean(isPublic || !onMobileToggle);
+
+  return (
+    <div className="topbar-wrap">
+      <header className="topbar-capsule liquid-glass liquid-glass-capsule lg-chromatic">
+        {/* Left: Mobile Trigger + Brand / Ecosystem link */}
+        <div className="topbar-left">
+          {onMobileToggle ? (
+            <button
+              type="button"
+              onClick={onMobileToggle}
+              aria-label="Open navigation menu"
+              className="mobile-menu-btn motion-btn-smooth"
+            >
+              <Menu size={18} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setMobilePublicOpen((v) => !v)}
+              aria-label="Toggle menu"
+              className="mobile-menu-btn motion-btn-smooth"
+            >
+              {mobilePublicOpen ? <X size={18} /> : <Menu size={18} />}
+            </button>
+          )}
+
+          {showPublicNav ? (
+            <Link to="/" className="brand-mark" style={{ paddingLeft: 2 }}>
+              <div className="brand-avatar-ring" style={{ width: 32, height: 32 }}>
+                <img src={LOGO_URL} alt="SyncInk Voice" />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span className="brand-title">SyncInk</span>
+                <span className="brand-tag">Voice</span>
+              </div>
+            </Link>
+          ) : (
+            <a
+              href="https://syncink.site/dashboard"
+              className="liquid-glass liquid-glass-pill motion-btn-smooth"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '5px 12px',
+                borderRadius: 9999,
+                fontSize: 12,
+                color: 'var(--text-sub)',
+              }}
+            >
+              <span className="status-dot status-dot-live" />
+              <span>syncink.site</span>
+              <ArrowUpRight size={12} style={{ color: 'var(--text-dim)' }} />
+            </a>
+          )}
+        </div>
+
+        {/* Center: Public LiquidCluster Nav */}
+        {showPublicNav && (
+          <nav className="hide-on-mobile" aria-label="Documentation Navigation">
+            <LiquidCluster
+              items={PUBLIC_NAV_ITEMS}
+              activeId={activePublicId}
+              persistKey="voice-public-cluster"
+            />
+          </nav>
+        )}
+
+        {/* Right: Quick Status / Legal / User Controls */}
+        <div className="topbar-right">
+          {!showPublicNav && (
+            <>
+              <NavLink
+                to="/status"
+                className="liquid-glass liquid-glass-pill motion-btn-smooth hide-on-mobile"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 12px',
+                  borderRadius: 9999,
+                  fontSize: 12,
+                  color: '#6ee7b7',
                 }}
               >
-                <NavLink to="/privacy" onClick={() => setLegalOpen(false)} className={({ isActive }) => `topbar-dropdown-item ${isActive ? 'active' : ''}`}>
-                  <Shield size={14} /> Privacy Policy
-                </NavLink>
-                <NavLink to="/terms" onClick={() => setLegalOpen(false)} className={({ isActive }) => `topbar-dropdown-item ${isActive ? 'active' : ''}`}>
-                  <FileText size={14} /> Terms of Service
-                </NavLink>
-              </motion.div>
-            )}
-          </AnimatePresence>
+                <Activity size={13} />
+                <span>Operational</span>
+              </NavLink>
+
+              <div ref={legalRef} className="hide-on-mobile" style={{ position: 'relative' }}>
+                <button
+                  type="button"
+                  onClick={() => setLegalOpen((o) => !o)}
+                  className="liquid-glass-btn liquid-btn-ghost btn-sm"
+                  aria-expanded={legalOpen}
+                >
+                  <Scale size={13} />
+                  <span>Docs</span>
+                  <ChevronDown
+                    size={13}
+                    style={{
+                      transform: legalOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                      transition: 'transform 0.2s var(--ease-glass)',
+                    }}
+                  />
+                </button>
+
+                <AnimatePresence>
+                  {legalOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 6, scale: 0.96 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 4, scale: 0.96 }}
+                      transition={spring.gentle}
+                      className="liquid-glass liquid-glass-dropdown rounded-2xl"
+                      style={{
+                        position: 'absolute',
+                        right: 0,
+                        top: 'calc(100% + 8px)',
+                        width: 210,
+                        padding: 8,
+                        zIndex: 90,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 3,
+                      }}
+                    >
+                      {[
+                        { to: '/guide', icon: <BookOpen size={14} />, label: 'Setup Guide' },
+                        { to: '/faq', icon: <HelpCircle size={14} />, label: 'FAQ & Troubleshooting' },
+                        { to: '/privacy', icon: <Shield size={14} />, label: 'Privacy Policy' },
+                        { to: '/terms', icon: <FileText size={14} />, label: 'Terms of Service' },
+                      ].map((item) => (
+                        <Link
+                          key={item.to}
+                          to={item.to}
+                          onClick={() => setLegalOpen(false)}
+                          className="nav-item"
+                          style={{ padding: '7px 10px', minHeight: 34, fontSize: 12.5 }}
+                        >
+                          <span className="nav-item-left">
+                            {item.icon}
+                            <span>{item.label}</span>
+                          </span>
+                        </Link>
+                      ))}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            </>
+          )}
+
+          {showPublicNav && (
+            <LiquidButton
+              to={user ? '/' : '/'}
+              tone="primary"
+              className="btn-sm"
+            >
+              <LayoutDashboard size={13} />
+              <span>{user ? 'Console' : 'Sign In'}</span>
+            </LiquidButton>
+          )}
+
+          {user && (
+            <>
+              <div className="user-pill liquid-glass liquid-glass-pill">
+                <div className="user-avatar-sm">
+                  {user.avatarUrl ? (
+                    <img src={user.avatarUrl} alt={displayName} />
+                  ) : (
+                    <span>{displayName.charAt(0).toUpperCase()}</span>
+                  )}
+                </div>
+                <span className="hide-on-mobile" style={{ maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {displayName}
+                </span>
+              </div>
+
+              {onLogout && (
+                <LiquidButton
+                  tone="ghost"
+                  className="btn-sm"
+                  onClick={onLogout}
+                  title="Sign out"
+                  aria-label="Sign out"
+                  style={{ padding: '6px 10px' }}
+                >
+                  <LogOut size={14} />
+                  <span className="hide-on-mobile">Log out</span>
+                </LiquidButton>
+              )}
+            </>
+          )}
         </div>
-        <NavLink to="/invite" className={({ isActive }) => `topbar-link ${isActive ? 'active' : ''}`}>Invite Bot</NavLink>
-        <NavLink to="/guide" className={({ isActive }) => `topbar-link ${isActive ? 'active' : ''}`}>Guide</NavLink>
-        <NavLink to="/status" className={({ isActive }) => `topbar-link ${isActive ? 'active' : ''}`}>Status</NavLink>
-        <NavLink to="/" className={({ isActive }) => `topbar-link ${isActive ? 'active' : ''}`}>Dashboard</NavLink>
-      </nav>
-      <div className="topbar-right">
-        {user ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div className="user-avatar">
-              {user?.avatarUrl
-                ? <img src={user.avatarUrl} alt={displayName} />
-                : displayName[0]?.toUpperCase()}
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start' }}>
-              <span style={{ fontSize: 13, color: 'var(--text-primary)', fontWeight: 700, lineHeight: 1 }}>{displayName}</span>
-              {user?.username && <span style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1, marginTop: 4 }}>@{user.username}</span>}
-            </div>
-            {onLogout && (
-              <button
-                onClick={onLogout}
-                title="Logout"
-                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', padding: '4px 6px', borderRadius: 6, transition: 'color 0.2s, background 0.2s' }}
-                onMouseEnter={e => { e.currentTarget.style.color = '#ef4444'; e.currentTarget.style.background = 'rgba(239,68,68,0.1)'; }}
-                onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-muted)'; e.currentTarget.style.background = 'none'; }}
-              >
-                <LogOut size={15} />
-              </button>
-            )}
-          </div>
-        ) : (
-          <NavLink
-            to="/"
-            className="btn btn-primary"
-            style={{ fontSize: 12, padding: '6px 14px', borderRadius: 8, textDecoration: 'none' }}
+      </header>
+
+      {/* Mobile Dropdown Sheet for Public Docs Routes */}
+      <AnimatePresence>
+        {showPublicNav && mobilePublicOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: -8, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.98 }}
+            transition={spring.gentle}
+            className="liquid-glass liquid-glass-dropdown rounded-2xl"
+            style={{
+              pointerEvents: 'auto',
+              marginTop: 8,
+              padding: 10,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+            }}
           >
-            Dashboard Login
-          </NavLink>
+            {PUBLIC_NAV_ITEMS.map((item) => (
+              <NavLink
+                key={item.id}
+                to={item.to}
+                onClick={() => setMobilePublicOpen(false)}
+                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+              >
+                <span>{item.label}</span>
+              </NavLink>
+            ))}
+            <a
+              href="https://discord.gg/rB6gNZaK9u"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="nav-item"
+            >
+              <span>Discord Support Server</span>
+              <ArrowUpRight size={13} />
+            </a>
+          </motion.div>
         )}
-      </div>
-    </header>
+      </AnimatePresence>
+    </div>
   );
 };

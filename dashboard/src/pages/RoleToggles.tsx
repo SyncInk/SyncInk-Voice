@@ -1,16 +1,18 @@
-import { useState, useEffect } from 'react';
-import { Shield, X, Plus } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Lock, Plus, RefreshCw, Search, Shield, Sliders, X } from 'lucide-react';
 import { InfoBanner } from '../components/layout/InfoBanner';
 import { ThreeToggle } from '../components/ui/ThreeToggle';
 import { UnsavedBar } from '../components/ui/UnsavedBar';
+import { Modal } from '../components/ui/Modal';
+import { LiquidButton } from '../components/liquid/LiquidSurface';
 import type { ToggleState } from '../types';
 import { fetchJsonWithRetry } from '../api';
-import { AlertTriangle, Loader2 } from 'lucide-react';
+import { SkeletonCard } from '../components/ui/SkeletonLoader';
 
 interface Props {
   guildId: string | null;
   permLevel?: string;
-  addToast: (type: 'success'|'error'|'warning'|'info', msg: string) => void;
+  addToast: (type: 'success' | 'error' | 'warning' | 'info', msg: string) => void;
 }
 
 interface DiscordRole {
@@ -22,25 +24,29 @@ interface DiscordRole {
 }
 
 const TOGGLE_FEATURES = [
-  { key: 'channelName', label: 'Channel Name', desc: 'Allow users to change their channel name' },
-  { key: 'userLimit', label: 'User Limit', desc: 'Set user limits for voice channels' },
-  { key: 'channelStatus', label: 'Channel Status', desc: 'Enable channel status messages' },
-  { key: 'channelLock', label: 'Channel Lock', desc: 'Allow locking and unlocking channels' },
-  { key: 'channelClaim', label: 'Channel Claim', desc: 'Allow users to claim unowned channels' },
-  { key: 'rejectUsers', label: 'Reject Users', desc: 'Allow rejecting users from channels' },
-  { key: 'permitUsers', label: 'Permit Users', desc: 'Allow permitting users to join channels' },
-  { key: 'ghostMode', label: 'Ghost Mode', desc: 'Allow hiding channels from the channel list' },
-  { key: 'lfmSystem', label: 'LFM System', desc: 'Looking For Members posting system' },
-  { key: 'textChannel', label: 'Text Channel', desc: 'Create temporary text channels' },
-  { key: 'bitrateControl', label: 'Bitrate Control', desc: 'Adjust channel audio bitrate' },
-  { key: 'inviteControl', label: 'Invite Control', desc: 'Create invite links for channels' },
-  { key: 'nsfwToggle', label: 'NSFW Toggle', desc: 'Mark channels as NSFW' },
-  { key: 'regionControl', label: 'Region Control', desc: 'Change voice channel RTC region' },
-  { key: 'channelTransfer', label: 'Channel Transfer', desc: 'Transfer channel ownership' },
-  { key: 'channelRequest', label: 'Channel Request', desc: 'Request to join private channels' },
+  { key: 'channelName', label: 'Channel Name', desc: 'Rename temporary rooms' },
+  { key: 'userLimit', label: 'User Limit', desc: 'Adjust participant capacity' },
+  { key: 'channelStatus', label: 'Channel Status', desc: 'Set custom voice status' },
+  { key: 'channelLock', label: 'Channel Lock', desc: 'Lock / unlock access' },
+  { key: 'channelClaim', label: 'Channel Claim', desc: 'Claim idle channels' },
+  { key: 'rejectUsers', label: 'Reject Users', desc: 'Disconnect or ban members' },
+  { key: 'permitUsers', label: 'Permit Users', desc: 'Allow whitelisted members' },
+  { key: 'ghostMode', label: 'Ghost Mode', desc: 'Hide room from channel list' },
+  { key: 'lfmSystem', label: 'LFM System', desc: 'Broadcast LFM invites' },
+  { key: 'textChannel', label: 'Text Channel', desc: 'Create bound text chat' },
+  { key: 'bitrateControl', label: 'Bitrate Control', desc: 'Tune audio fidelity' },
+  { key: 'inviteControl', label: 'Invite Control', desc: 'Generate voice invites' },
+  { key: 'nsfwToggle', label: 'NSFW Toggle', desc: 'Toggle age-restricted flag' },
+  { key: 'regionControl', label: 'Region Control', desc: 'Switch RTC server region' },
+  { key: 'channelTransfer', label: 'Channel Transfer', desc: 'Hand over room host' },
+  { key: 'channelRequest', label: 'Channel Request', desc: 'Request entry to locked rooms' },
 ];
 
-const defaultToggles = () => Object.fromEntries(TOGGLE_FEATURES.map(f => [f.key, 'inherit' as ToggleState])) as Record<string, ToggleState>;
+const defaultToggles = () =>
+  Object.fromEntries(TOGGLE_FEATURES.map((f) => [f.key, 'inherit' as ToggleState])) as Record<
+    string,
+    ToggleState
+  >;
 
 export default function RoleToggles({ guildId, permLevel, addToast }: Props) {
   const [allRoles, setAllRoles] = useState<DiscordRole[]>([]);
@@ -50,73 +56,81 @@ export default function RoleToggles({ guildId, permLevel, addToast }: Props) {
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
-
+  const [roleSearch, setRoleSearch] = useState('');
   const [fetchError, setFetchError] = useState(false);
 
-  const canEdit = permLevel === 'Owner' || permLevel === 'Administrator';
+  const canEdit = permLevel === 'Owner' || permLevel === 'Administrator' || permLevel === 'Developer';
 
-  const loadData = () => {
-    if (!guildId) return;
+  const loadData = useCallback(() => {
+    if (!guildId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setFetchError(false);
-    setAllRoles([]);
-    setProfiles(new Map());
-    setSavedProfiles(new Map());
-    setSelectedId(null);
-    setShowAdd(false);
+
     Promise.all([
       fetchJsonWithRetry<{ roles?: DiscordRole[] }>(`/api/guilds/${guildId}/roles`, { credentials: 'include' }),
-      fetchJsonWithRetry<{ roleToggles?: Record<string, Record<string, ToggleState>> }>(`/api/guilds/${guildId}/role-toggles`, { credentials: 'include' }),
+      fetchJsonWithRetry<{ roleToggles?: Record<string, Record<string, ToggleState>> }>(
+        `/api/guilds/${guildId}/role-toggles`,
+        { credentials: 'include' },
+      ),
     ])
-      .then(([rolesData, togglesData]) => {
-        if (!rolesData.ok) {
-          throw new Error((rolesData.data as any)?.error || 'Failed to load roles');
+      .then(([rolesRes, togglesRes]) => {
+        if (!rolesRes.ok || !togglesRes.ok) throw new Error('Failed to load roles');
+        setAllRoles(rolesRes.data?.roles ?? []);
+        const map = new Map<string, Record<string, ToggleState>>();
+        const rt = togglesRes.data?.roleToggles ?? {};
+        for (const [rId, val] of Object.entries(rt)) {
+          map.set(rId, val);
         }
-        if (!togglesData.ok) {
-          throw new Error((togglesData.data as any)?.error || 'Failed to load role toggles');
-        }
-
-        if (rolesData.data?.roles) {
-          setAllRoles(rolesData.data.roles);
-        }
-        if (togglesData.data?.roleToggles) {
-          const map = new Map<string, Record<string, ToggleState>>();
-          for (const [rId, val] of Object.entries(togglesData.data.roleToggles)) {
-            map.set(rId, val as Record<string, ToggleState>);
-          }
-          setProfiles(map);
-          setSavedProfiles(new Map(map));
-        }
-        setLoading(false);
+        setProfiles(map);
+        setSavedProfiles(new Map(map));
+        const firstKey = map.keys().next().value ?? null;
+        setSelectedId(firstKey);
       })
-      .catch(() => {
-        setFetchError(true);
-        setLoading(false);
-      });
-  };
+      .catch(() => setFetchError(true))
+      .finally(() => setLoading(false));
+  }, [guildId]);
 
   useEffect(() => {
     loadData();
-  }, [guildId]);
+  }, [loadData]);
 
   const hasChanges = JSON.stringify([...profiles]) !== JSON.stringify([...savedProfiles]);
 
-  const addableRoles = allRoles.filter(r => !profiles.has(r.id));
+  const addableRoles = useMemo(() => {
+    const q = roleSearch.trim().toLowerCase();
+    return allRoles
+      .filter((r) => !profiles.has(r.id))
+      .filter((r) => (!q ? true : r.name.toLowerCase().includes(q)));
+  }, [allRoles, profiles, roleSearch]);
 
   const addRole = (roleId: string) => {
-    setProfiles(p => { const m = new Map(p); m.set(roleId, defaultToggles()); return m; });
+    setProfiles((p) => {
+      const m = new Map(p);
+      m.set(roleId, defaultToggles());
+      return m;
+    });
     setSelectedId(roleId);
     setShowAdd(false);
+    setRoleSearch('');
   };
 
   const removeRole = (roleId: string) => {
-    setProfiles(p => { const m = new Map(p); m.delete(roleId); return m; });
-    if (selectedId === roleId) setSelectedId(null);
+    setProfiles((p) => {
+      const m = new Map(p);
+      m.delete(roleId);
+      if (selectedId === roleId) {
+        setSelectedId(m.keys().next().value ?? null);
+      }
+      return m;
+    });
   };
 
   const setToggle = (key: string, val: ToggleState) => {
-    if (!selectedId) return;
-    setProfiles(p => {
+    if (!selectedId || !canEdit) return;
+    setProfiles((p) => {
       const m = new Map(p);
       const cur = m.get(selectedId) ?? defaultToggles();
       m.set(selectedId, { ...cur, [key]: val });
@@ -125,35 +139,34 @@ export default function RoleToggles({ guildId, permLevel, addToast }: Props) {
   };
 
   const handleSave = async () => {
+    if (!guildId) return;
     setSaving(true);
     try {
       const obj = Object.fromEntries(profiles);
-      const result = await fetchJsonWithRetry<{ success?: boolean; error?: string }>(`/api/guilds/${guildId}/role-toggles`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ roleToggles: obj }),
-      });
-      if (!result.ok) {
-        throw new Error((result.data as any)?.error || 'Failed to save role toggles');
-      }
+      const res = await fetchJsonWithRetry<{ success?: boolean; error?: string }>(
+        `/api/guilds/${guildId}/role-toggles`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ roleToggles: obj }),
+        },
+      );
+      if (!res.ok) throw new Error(res.data?.error || 'Failed to save role overrides');
       setSavedProfiles(new Map(profiles));
-      addToast('success', 'Role toggles saved successfully!');
-    } catch (e) {
-      addToast('error', e instanceof Error ? e.message : 'Failed to save role toggles.');
+      addToast('success', 'Role overrides saved!');
+    } catch (err) {
+      addToast('error', err instanceof Error ? err.message : 'Failed to save role toggles');
     } finally {
       setSaving(false);
     }
   };
 
-  const selected = selectedId ? allRoles.find(r => r.id === selectedId) : null;
-  const selectedToggles = selectedId ? (profiles.get(selectedId) ?? defaultToggles()) : null;
-
   if (!guildId) {
     return (
       <div className="page-content">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 300, flexDirection: 'column', gap: 16, color: 'var(--text-muted)' }}>
-          <Shield size={48} style={{ opacity: 0.3 }} />
+        <div className="card liquid-glass liquid-glass-surface" style={{ textAlign: 'center', padding: 48 }}>
+          <Shield size={40} style={{ color: 'var(--text-dim)', marginBottom: 12 }} />
           <div style={{ fontSize: 16, fontWeight: 600 }}>Select a server from the sidebar</div>
         </div>
       </div>
@@ -162,9 +175,8 @@ export default function RoleToggles({ guildId, permLevel, addToast }: Props) {
 
   if (loading) {
     return (
-      <div className="page-content" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 200, gap: 12, color: 'var(--text-muted)' }}>
-        <Loader2 size={22} style={{ animation: 'spin 1s linear infinite' }} />
-        <span>Loading role permissions...</span>
+      <div className="page-content">
+        <SkeletonCard />
       </div>
     );
   }
@@ -172,132 +184,274 @@ export default function RoleToggles({ guildId, permLevel, addToast }: Props) {
   if (fetchError) {
     return (
       <div className="page-content">
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: 200, gap: 16, background: 'var(--bg-card)', borderRadius: 14, border: '1px solid var(--border)', textAlign: 'center', marginTop: 40 }}>
-          <div style={{ color: 'var(--error)' }}><AlertTriangle size={32} /></div>
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 16, color: 'var(--text-primary)' }}>Failed to load role permissions</div>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>Please try refreshing or check your connection.</div>
-          </div>
-          <button className="btn btn-secondary btn-sm" onClick={loadData}>Retry</button>
+        <div className="card liquid-glass liquid-glass-surface" style={{ textAlign: 'center', padding: 40 }}>
+          <AlertTriangle size={34} style={{ color: '#f87171', marginBottom: 10 }} />
+          <div style={{ fontSize: 16, fontWeight: 600 }}>Failed to load role permissions</div>
+          <LiquidButton tone="primary" className="btn-sm" onClick={loadData} style={{ marginTop: 14 }}>
+            <RefreshCw size={13} />
+            <span>Retry</span>
+          </LiquidButton>
         </div>
       </div>
     );
   }
 
+  const profileIds = Array.from(profiles.keys());
+  const selectedRole = selectedId ? allRoles.find((r) => r.id === selectedId) : null;
+  const selectedToggles = selectedId ? profiles.get(selectedId) ?? defaultToggles() : null;
+
   return (
     <div className="page-content">
-      <InfoBanner message="If you encounter any issues, please report them on our" />
-      <div className="page-header" style={{ marginTop: 20 }}>
+      <InfoBanner message="Role overrides supersede server defaults for holders of that role. Questions? Ask in our" />
+
+      <div className="page-header">
         <div>
-          <div className="page-title">Role Toggles</div>
-          <div className="page-subtitle">Role toggles override server-level settings. Priority: Role Toggle &gt; Setup Toggle &gt; Server Toggle</div>
+          <h1 className="page-title">Role Feature Overrides</h1>
+          <p className="page-subtitle">
+            Configure custom voice room capabilities per Discord role (e.g., VIP, Booster, Staff)
+          </p>
         </div>
+        {canEdit ? (
+          <LiquidButton tone="primary" className="btn-sm" onClick={() => setShowAdd(true)}>
+            <Plus size={14} />
+            <span>Add Role Override</span>
+          </LiquidButton>
+        ) : (
+          <span className="status-pill status-pill-amber">
+            <Lock size={12} />
+            <span>View Only ({permLevel})</span>
+          </span>
+        )}
       </div>
 
-      <div style={{ display: 'flex', gap: 20, alignItems: 'flex-start' }}>
-        {/* Left Panel */}
-        <div className="card" style={{ width: 240, flexShrink: 0 }}>
-          <div style={{ padding: '0 10px', marginBottom: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Profiles</div>
-            {canEdit && (
-              <button
-                onClick={() => setShowAdd(!showAdd)}
-                style={{ background: showAdd ? 'var(--bg-elevated)' : 'transparent', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', padding: 4, borderRadius: 6, display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'background 0.2s' }}
-                title="Add Profile"
-              >
-                <Plus size={13} />
-              </button>
-            )}
+      {profileIds.length === 0 ? (
+        <div className="card liquid-glass liquid-glass-surface" style={{ textAlign: 'center', padding: 44 }}>
+          <Sliders size={34} style={{ color: '#a78bfa', marginBottom: 12 }} />
+          <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--text-strong)' }}>
+            No role profiles configured yet
+          </div>
+          <p className="section-desc" style={{ maxWidth: 420, margin: '6px auto 18px' }}>
+            Grant Boosters extended bitrates, or lock sensitive toggles cleanly per Discord role.
+          </p>
+          {canEdit && (
+            <LiquidButton tone="primary" onClick={() => setShowAdd(true)}>
+              <Plus size={14} />
+              <span>Add First Role</span>
+            </LiquidButton>
+          )}
+        </div>
+      ) : (
+        <div className="split-panel-layout">
+          {/* Role List Column (Stacks cleanly above matrix on mobile!) */}
+          <div className="card liquid-glass liquid-glass-surface" style={{ padding: 14 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-dim)', padding: '2px 6px 10px' }}>
+              Configured Roles ({profileIds.length})
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              {profileIds.map((rId) => {
+                const role = allRoles.find((r) => r.id === rId);
+                const active = selectedId === rId;
+                return (
+                  <div
+                    key={rId}
+                    className={`guild-option ${active ? 'active' : ''}`}
+                    style={{ justifyContent: 'space-between', cursor: 'pointer' }}
+                    onClick={() => setSelectedId(rId)}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <span
+                        style={{
+                          width: 9,
+                          height: 9,
+                          borderRadius: 9999,
+                          background: role?.color && role.color !== '#000000' ? role.color : '#818cf8',
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span
+                        style={{
+                          fontSize: 13,
+                          fontWeight: active ? 600 : 500,
+                          color: active ? 'var(--text-strong)' : 'var(--text-sub)',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {role?.name || `Role ${rId}`}
+                      </span>
+                    </div>
+
+                    {canEdit && (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${role?.name || rId}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeRole(rId);
+                        }}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          color: 'var(--text-dim)',
+                          cursor: 'pointer',
+                          padding: 4,
+                          display: 'inline-flex',
+                        }}
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
-          {showAdd && addableRoles.length > 0 && (
-            <div style={{ marginBottom: 10 }}>
-              {addableRoles.map(r => (
-                <div key={r.id} onClick={() => addRole(r.id)}
-                  style={{ display:'flex', alignItems:'center', gap:8, padding:'7px 10px', borderRadius:'var(--radius-sm)', cursor:'pointer', fontSize:13, color:'var(--text-secondary)', transition:'background 0.2s' }}
-                  onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-card-hover)')}
-                  onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
+          {/* Toggle Matrix */}
+          <div className="card liquid-glass liquid-glass-surface">
+            {selectedId && selectedToggles ? (
+              <>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    paddingBottom: 14,
+                    marginBottom: 14,
+                    borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                  }}
                 >
-                  <span style={{ width:10, height:10, borderRadius:'50%', background: r.color === '#000000' ? '#99aab5' : r.color, flexShrink:0 }} />
-                  {r.name}
+                  <div>
+                    <div className="section-label">
+                      <span
+                        style={{
+                          width: 10,
+                          height: 10,
+                          borderRadius: 9999,
+                          background:
+                            selectedRole?.color && selectedRole.color !== '#000000'
+                              ? selectedRole.color
+                              : '#818cf8',
+                        }}
+                      />
+                      <span>@{selectedRole?.name || selectedId}</span>
+                    </div>
+                    <div className="section-desc">Allow, Inherit Server Setup, or Deny individually</div>
+                  </div>
+                  {canEdit && (
+                    <LiquidButton
+                      tone="ghost"
+                      className="btn-sm"
+                      onClick={() => {
+                        setProfiles((p) => {
+                          const m = new Map(p);
+                          m.set(selectedId, defaultToggles());
+                          return m;
+                        });
+                      }}
+                    >
+                      Set All Inherit
+                    </LiquidButton>
+                  )}
                 </div>
-              ))}
-            </div>
-          )}
 
-          {profiles.size === 0 && !showAdd && (
-            <div className="empty-state" style={{ padding: '24px 10px' }}>
-              <div style={{ fontSize: 28, marginBottom: 8 }}>🛡️</div>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', textAlign: 'center' }}>No role profiles yet. Click + to add one.</div>
-            </div>
-          )}
-
-          {[...profiles.keys()].map(roleId => {
-            const role = allRoles.find(r => r.id === roleId);
-            if (!role) return null;
-            return (
-              <div key={roleId}
-                onClick={() => setSelectedId(roleId)}
-                style={{ display:'flex', alignItems:'center', gap:8, padding:'8px 10px', borderRadius:'var(--radius-sm)', cursor:'pointer', background: selectedId===roleId ? 'var(--primary-light)' : 'transparent', marginBottom:2, transition:'background 0.2s' }}
-              >
-                <span style={{ width:10, height:10, borderRadius:'50%', background: role.color === '#000000' ? '#99aab5' : role.color, flexShrink:0 }} />
-                <span style={{ flex:1, fontSize:13, fontWeight:500, color: selectedId===roleId ? '#c4b5fd' : 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                    {role.name}
-                    {role.isOrphaned && <span title="This role no longer exists on Discord. It will be ignored." style={{ color: '#ef4444', fontSize: 12 }}>⚠️</span>}
-                  </div>
-                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
-                    {(() => {
-                      const t = profiles.get(roleId);
-                      if (!t) return 'No overrides';
-                      const active = Object.keys(t).filter(k => t[k as keyof typeof t] === 'enabled').length;
-                      const inactive = Object.keys(t).filter(k => t[k as keyof typeof t] === 'disabled').length;
-                      if (active === 0 && inactive === 0) return 'No overrides';
-                      return `${active} allowed, ${inactive} denied`;
-                    })()}
-                  </div>
-                </span>
-                {canEdit && (
-                  <button onClick={e => { e.stopPropagation(); removeRole(roleId); }} style={{ background:'none', border:'none', color:'var(--text-muted)', cursor:'pointer', padding:2, display:'flex', borderRadius:4 }}>
-                    <X size={13} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
+                <div className="grid-2">
+                  {TOGGLE_FEATURES.map((f) => (
+                    <div
+                      key={f.key}
+                      className="liquid-glass liquid-glass-subtle rounded-xl"
+                      style={{
+                        padding: '12px 13px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-strong)' }}>
+                          {f.label}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{f.desc}</div>
+                      </div>
+                      <ThreeToggle
+                        disabled={!canEdit}
+                        value={selectedToggles[f.key] ?? 'inherit'}
+                        onChange={(val) => setToggle(f.key, val)}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : null}
+          </div>
         </div>
+      )}
 
-        {/* Right Panel */}
-        <div className="card" style={{ flex: 1 }}>
-          {!selected ? (
-            <div className="empty-state">
-              <Shield size={40} style={{ opacity: 0.3, marginBottom: 12 }} />
-              <div className="empty-state-title">Select a role profile</div>
-              <div className="empty-state-desc">Choose a role from the left panel to configure its toggles</div>
+      {/* Add Role Modal */}
+      <Modal
+        open={showAdd}
+        onClose={() => setShowAdd(false)}
+        title="Add Role Override"
+        subtitle="Pick a server role to customize its temporary voice permissions"
+        maxWidth={460}
+      >
+        <div style={{ position: 'relative', marginBottom: 12 }}>
+          <Search
+            size={14}
+            style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }}
+          />
+          <input
+            className="input-field"
+            style={{ paddingLeft: 34 }}
+            placeholder="Search roles..."
+            value={roleSearch}
+            onChange={(e) => setRoleSearch(e.target.value)}
+            autoFocus
+          />
+        </div>
+        <div style={{ maxHeight: 280, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {addableRoles.length === 0 ? (
+            <div style={{ padding: 24, textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
+              No remaining matching roles found.
             </div>
           ) : (
-            <>
-              <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:20, paddingBottom:16, borderBottom:'1px solid var(--border)' }}>
-                <span style={{ width:14, height:14, borderRadius:'50%', background:selected.color }} />
-                <span style={{ fontWeight:700, fontSize:16, color:'var(--text-primary)' }}>{selected.name}</span>
-                <span style={{ fontSize:12, color:'var(--text-muted)' }}>— Override server toggles for this role</span>
-              </div>
-              {TOGGLE_FEATURES.map((f, i) => (
-                <div key={f.key} className="section" style={i===0 ? {paddingTop:0} : {}}>
-                  <div className="section-header">
-                    <div>
-                      <div className="section-label">{f.label}</div>
-                      <div className="section-desc">{f.desc}</div>
-                    </div>
-                    <ThreeToggle disabled={!canEdit} value={selectedToggles![f.key]} onChange={v => setToggle(f.key, v)} />
-                  </div>
-                </div>
-              ))}
-            </>
+            addableRoles.map((role) => (
+              <button
+                key={role.id}
+                type="button"
+                onClick={() => addRole(role.id)}
+                className="guild-option liquid-glass liquid-glass-subtle"
+              >
+                <span
+                  style={{
+                    width: 10,
+                    height: 10,
+                    borderRadius: 9999,
+                    background: role.color && role.color !== '#000000' ? role.color : '#818cf8',
+                    flexShrink: 0,
+                  }}
+                />
+                <span style={{ flex: 1, fontSize: 13, fontWeight: 500, color: 'var(--text-strong)' }}>
+                  @{role.name}
+                </span>
+                <Plus size={14} style={{ color: '#818cf8' }} />
+              </button>
+            ))
           )}
         </div>
-      </div>
-      {canEdit && <UnsavedBar visible={hasChanges} onSave={handleSave} onReset={() => setProfiles(new Map(savedProfiles))} saving={saving} />}
+      </Modal>
+
+      <UnsavedBar
+        show={hasChanges}
+        saving={saving}
+        onSave={handleSave}
+        onReset={() => setProfiles(new Map(savedProfiles))}
+      />
     </div>
   );
 }

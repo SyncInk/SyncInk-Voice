@@ -1,31 +1,56 @@
-import { motion, AnimatePresence } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import { RotateCcw, Save } from 'lucide-react';
+import { LiquidButton } from '../liquid/LiquidSurface';
+import { spring } from '../../lib/motion-tokens';
 
 interface UnsavedBarProps {
-  visible: boolean;
+  show: boolean;
   onSave: () => void;
   onReset: () => void;
   saving?: boolean;
 }
 
-export const UnsavedBar = ({ visible, onSave, onReset, saving }: UnsavedBarProps) => (
+export const UnsavedBar = ({ show, onSave, onReset, saving }: UnsavedBarProps) => (
   <AnimatePresence>
-    {visible && (
+    {show && (
       <motion.div
-        className="unsaved-bar"
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: 20 }}
-        transition={{ duration: 0.2 }}
+        initial={{ opacity: 0, y: 20, x: '-50%' }}
+        animate={{ opacity: 1, y: 0, x: '-50%' }}
+        exit={{ opacity: 0, y: 16, x: '-50%' }}
+        transition={spring.liquid}
+        className="unsaved-bar liquid-glass liquid-glass-dropdown"
       >
-        <span>⚠ You have unsaved changes</span>
-        <div className="unsaved-actions">
-          <button className="btn btn-secondary btn-sm" onClick={onReset}>
-            <RotateCcw size={13} /> Reset
-          </button>
-          <button className="btn btn-primary btn-sm" onClick={onSave} disabled={saving}>
-            <Save size={13} /> {saving ? 'Saving...' : 'Save Changes'}
-          </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+          <span
+            className="status-dot"
+            style={{
+              color: '#fbbf24',
+              boxShadow: '0 0 8px rgba(251, 191, 36, 0.75)',
+            }}
+          />
+          <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-strong)' }}>
+            Unsaved changes waiting
+          </span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <LiquidButton
+            tone="ghost"
+            className="btn-sm"
+            onClick={onReset}
+            disabled={saving}
+          >
+            <RotateCcw size={13} />
+            <span>Reset</span>
+          </LiquidButton>
+          <LiquidButton
+            tone="emerald"
+            className="btn-sm"
+            onClick={onSave}
+            disabled={saving}
+          >
+            <Save size={13} />
+            <span>{saving ? 'Saving...' : 'Save changes'}</span>
+          </LiquidButton>
         </div>
       </motion.div>
     )}

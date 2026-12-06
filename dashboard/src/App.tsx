@@ -1,10 +1,14 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useState, useCallback, useEffect } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
 import { useToast } from './hooks/useToast';
 import { ToastContainer } from './components/ui/Toast';
-import { Sidebar } from './components/layout/Sidebar';
+import { Sidebar, NAV_ACCESS, type PermLevel } from './components/layout/Sidebar';
 import { Topbar } from './components/layout/Topbar';
+import { PublicFooter } from './components/layout/PublicFooter';
+import { LiquidProvider } from './components/liquid/LiquidProvider';
+import { LiquidGlass } from './components/liquid/LiquidSurface';
+import { transition } from './lib/motion-tokens';
 import LoginPage from './pages/Login';
 import Home from './pages/Home';
 import Setup from './pages/Setup';
@@ -22,10 +26,9 @@ import Terms from './pages/Terms';
 import FAQ from './pages/FAQ';
 import Status from './pages/Status';
 import type { Guild } from './types';
-
+import { fetchJsonWithRetry, fetchWithRetry, resolveApiUrl, setAuthToken, LOGO_URL } from './api';
 import './index.css';
 
-// ── Auth state ────────────────────────────────────────────────────────────────
 interface AuthUser {
   id: string;
   username: string;
@@ -33,13 +36,14 @@ interface AuthUser {
   avatarUrl: string;
 }
 
-import { fetchJsonWithRetry, fetchWithRetry, resolveApiUrl, setAuthToken, LOGO_URL } from './api';
-
-// ── API helpers ───────────────────────────────────────────────────────────────
 const API = {
   async session(): Promise<AuthUser | null> {
     try {
-      const res = await fetchJsonWithRetry<{ authenticated: boolean; token?: string; user: AuthUser }>('/api/auth/session');
+      const res = await fetchJsonWithRetry<{
+        authenticated: boolean;
+        token?: string;
+        user: AuthUser;
+      }>('/api/auth/session');
       if (res.ok && res.data?.authenticated && res.data.user) {
         if (res.data.token) {
           setAuthToken(res.data.token);
@@ -53,7 +57,15 @@ const API = {
   },
   async guilds(): Promise<Guild[]> {
     try {
-      const res = await fetchJsonWithRetry<{ guilds?: Array<{ id: string; name: string; iconUrl: string | null; botConnected: boolean; permissionLevel?: string }> }>('/api/guilds');
+      const res = await fetchJsonWithRetry<{
+        guilds?: Array<{
+          id: string;
+          name: string;
+          iconUrl: string | null;
+          botConnected: boolean;
+          permissionLevel?: string;
+        }>;
+      }>('/api/guilds');
       if (!res.ok || !res.data) return [];
       return (res.data.guilds ?? []).map((g) => ({
         id: g.id,
@@ -61,7 +73,9 @@ const API = {
         icon: g.iconUrl ? g.iconUrl.match(/icons\/\d+\/([^.?]+)/)?.[1] ?? null : null,
         owner: g.permissionLevel === 'Owner',
         permissions: '0',
-        permissionLevel: (g.permissionLevel as 'Developer' | 'Owner' | 'Administrator' | 'Moderator' | 'Staff' | 'Member') ?? 'Member',
+        permissionLevel:
+          (g.permissionLevel as 'Developer' | 'Owner' | 'Administrator' | 'Moderator' | 'Staff' | 'Member') ??
+          'Member',
         botPresent: g.botConnected,
       }));
     } catch {
@@ -78,16 +92,21 @@ const API = {
   },
 };
 
-// ── Page animation ────────────────────────────────────────────────────────────
 const pv = {
-  initial: { opacity: 0, y: 12 },
+  initial: { opacity: 0, y: 10 },
   animate: { opacity: 1, y: 0 },
-  exit: { opacity: 0, y: -8 },
+  exit: { opacity: 0, y: -6 },
 };
 
-import { NAV_ACCESS, type PermLevel } from './components/layout/Sidebar';
-
-function ProtectedRoute({ children, path, permLevel }: { children: React.ReactNode; path: string; permLevel: PermLevel }) {
+function ProtectedRoute({
+  children,
+  path,
+  permLevel,
+}: {
+  children: React.ReactNode;
+  path: string;
+  permLevel: PermLevel;
+}) {
   const allowed = NAV_ACCESS[path]?.[permLevel] ?? false;
   if (!allowed) {
     return <Navigate to="/" replace />;
@@ -95,13 +114,20 @@ function ProtectedRoute({ children, path, permLevel }: { children: React.ReactNo
   return <>{children}</>;
 }
 
-function PublicLayout({ children, user, onLogout }: { children: React.ReactNode; user?: AuthUser | null; onLogout?: () => void }) {
+function PublicLayout({
+  children,
+  user,
+  onLogout,
+}: {
+  children: React.ReactNode;
+  user?: AuthUser | null;
+  onLogout?: () => void;
+}) {
   return (
-    <div className="app-layout">
-      <div className="main-content" style={{ marginLeft: 0, width: '100%', maxWidth: '100%' }}>
-        <Topbar user={user || undefined} onLogout={onLogout} />
-        {children}
-      </div>
+    <div className="public-shell">
+      <Topbar user={user || undefined} onLogout={onLogout} isPublic />
+      <main className="public-shell-main">{children}</main>
+      <PublicFooter />
     </div>
   );
 }
@@ -115,7 +141,14 @@ const getBasename = () => {
   return '';
 };
 
-function DashboardLayout({ user, guilds, selectedGuild, onSelectGuild, onLogout, addToast }: {
+function DashboardLayout({
+  user,
+  guilds,
+  selectedGuild,
+  onSelectGuild,
+  onLogout,
+  addToast,
+}: {
   user: AuthUser;
   guilds: Guild[];
   selectedGuild: Guild | null;
@@ -128,14 +161,14 @@ function DashboardLayout({ user, guilds, selectedGuild, onSelectGuild, onLogout,
 
   return (
     <div className="app-layout">
-      <div 
-        className={`sidebar-backdrop ${mobileOpen ? 'visible' : ''}`} 
-        onClick={() => setMobileOpen(false)} 
+      <div
+        className={`sidebar-backdrop ${mobileOpen ? 'visible' : ''}`}
+        onClick={() => setMobileOpen(false)}
         aria-hidden="true"
       />
-      <Sidebar 
-        guilds={guilds} 
-        selectedGuild={selectedGuild} 
+      <Sidebar
+        guilds={guilds}
+        selectedGuild={selectedGuild}
         onSelectGuild={(g) => {
           onSelectGuild(g);
           setMobileOpen(false);
@@ -144,21 +177,121 @@ function DashboardLayout({ user, guilds, selectedGuild, onSelectGuild, onLogout,
         onMobileClose={() => setMobileOpen(false)}
       />
       <div className="main-content">
-        <Topbar user={user} onLogout={onLogout} onMobileToggle={() => setMobileOpen(o => !o)} />
+        <Topbar user={user} onLogout={onLogout} onMobileToggle={() => setMobileOpen((o) => !o)} />
         <AnimatePresence mode="wait">
           <Routes key={selectedGuild?.id || 'empty'}>
-            <Route path="/" element={<motion.div key="home" variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.18 }}><Home guildName={selectedGuild?.name ?? 'your server'} permLevel={permLevel} /></motion.div>} />
-            <Route path="/setup" element={<ProtectedRoute path="/setup" permLevel={permLevel}><motion.div key="setup" variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.18 }}><Setup guildId={selectedGuild?.id ?? null} permLevel={permLevel} addToast={addToast} /></motion.div></ProtectedRoute>} />
-            <Route path="/server-toggles" element={<ProtectedRoute path="/server-toggles" permLevel={permLevel}><motion.div key="st" variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.18 }}><ServerToggles addToast={addToast} /></motion.div></ProtectedRoute>} />
-            <Route path="/role-toggles" element={<ProtectedRoute path="/role-toggles" permLevel={permLevel}><motion.div key="rt" variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.18 }}><RoleToggles guildId={selectedGuild?.id ?? null} permLevel={permLevel} addToast={addToast} /></motion.div></ProtectedRoute>} />
-            <Route path="/misc" element={<ProtectedRoute path="/misc" permLevel={permLevel}><motion.div key="misc" variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.18 }}><Misc guildId={selectedGuild?.id ?? null} addToast={addToast} /></motion.div></ProtectedRoute>} />
-            <Route path="/bot-profile" element={<ProtectedRoute path="/bot-profile" permLevel={permLevel}><motion.div key="bp" variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.18 }}><BotProfile guildId={selectedGuild?.id ?? null} permissionLevel={selectedGuild?.permissionLevel ?? 'Member'} addToast={addToast} /></motion.div></ProtectedRoute>} />
-            <Route path="/global-profile" element={<ProtectedRoute path="/global-profile" permLevel={permLevel}><motion.div key="gp" variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.18 }}><GlobalProfile addToast={addToast} /></motion.div></ProtectedRoute>} />
-            <Route path="/access" element={<ProtectedRoute path="/access" permLevel={permLevel}><motion.div key="access" variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.18 }}><AccessManager guildId={selectedGuild?.id ?? null} permissionLevel={selectedGuild?.permissionLevel ?? 'Member'} addToast={addToast} /></motion.div></ProtectedRoute>} />
-            <Route path="/interface" element={<ProtectedRoute path="/interface" permLevel={permLevel}><motion.div key="iface" variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.18 }}><Interface addToast={addToast} /></motion.div></ProtectedRoute>} />
-            <Route path="/invite" element={<ProtectedRoute path="/invite" permLevel={permLevel}><motion.div key="invite" variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.18 }}><InviteBot /></motion.div></ProtectedRoute>} />
-            <Route path="/guide" element={<ProtectedRoute path="/guide" permLevel={permLevel}><motion.div key="guide" variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.18 }}><Guide /></motion.div></ProtectedRoute>} />
-            <Route path="/status" element={<ProtectedRoute path="/status" permLevel={permLevel}><motion.div key="status" variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.18 }}><Status /></motion.div></ProtectedRoute>} />
+            <Route
+              path="/"
+              element={
+                <motion.div key="home" variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                  <Home
+                    guildId={selectedGuild?.id ?? null}
+                    guildName={selectedGuild?.name ?? 'your server'}
+                    botPresent={Boolean(selectedGuild?.botPresent)}
+                    permLevel={permLevel}
+                    managedCount={guilds.length}
+                  />
+                </motion.div>
+              }
+            />
+            <Route
+              path="/setup"
+              element={
+                <ProtectedRoute path="/setup" permLevel={permLevel}>
+                  <motion.div key="setup" variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                    <Setup guildId={selectedGuild?.id ?? null} permLevel={permLevel} addToast={addToast} />
+                  </motion.div>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/server-toggles"
+              element={
+                <ProtectedRoute path="/server-toggles" permLevel={permLevel}>
+                  <motion.div key="st" variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                    <ServerToggles guildId={selectedGuild?.id ?? null} addToast={addToast} />
+                  </motion.div>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/role-toggles"
+              element={
+                <ProtectedRoute path="/role-toggles" permLevel={permLevel}>
+                  <motion.div key="rt" variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                    <RoleToggles guildId={selectedGuild?.id ?? null} permLevel={permLevel} addToast={addToast} />
+                  </motion.div>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/misc"
+              element={
+                <ProtectedRoute path="/misc" permLevel={permLevel}>
+                  <motion.div key="misc" variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                    <Misc guildId={selectedGuild?.id ?? null} addToast={addToast} />
+                  </motion.div>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/bot-profile"
+              element={
+                <ProtectedRoute path="/bot-profile" permLevel={permLevel}>
+                  <motion.div key="bp" variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                    <BotProfile
+                      guildId={selectedGuild?.id ?? null}
+                      permissionLevel={selectedGuild?.permissionLevel ?? 'Member'}
+                      addToast={addToast}
+                    />
+                  </motion.div>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/global-profile"
+              element={
+                <ProtectedRoute path="/global-profile" permLevel={permLevel}>
+                  <motion.div key="gp" variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                    <GlobalProfile addToast={addToast} />
+                  </motion.div>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/access"
+              element={
+                <ProtectedRoute path="/access" permLevel={permLevel}>
+                  <motion.div key="access" variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                    <AccessManager
+                      guildId={selectedGuild?.id ?? null}
+                      permissionLevel={selectedGuild?.permissionLevel ?? 'Member'}
+                      addToast={addToast}
+                    />
+                  </motion.div>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/interface"
+              element={
+                <ProtectedRoute path="/interface" permLevel={permLevel}>
+                  <motion.div key="iface" variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                    <Interface addToast={addToast} />
+                  </motion.div>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/invite"
+              element={
+                <ProtectedRoute path="/invite" permLevel={permLevel}>
+                  <motion.div key="invite" variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                    <InviteBot />
+                  </motion.div>
+                </ProtectedRoute>
+              }
+            />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </AnimatePresence>
@@ -167,7 +300,6 @@ function DashboardLayout({ user, guilds, selectedGuild, onSelectGuild, onLogout,
   );
 }
 
-// ── Root App ──────────────────────────────────────────────────────────────────
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [guilds, setGuilds] = useState<Guild[]>([]);
@@ -175,7 +307,6 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const { toasts, addToast, removeToast } = useToast();
 
-  // Hard guarantee: if ever opened directly on onrender.com, immediately redirect to official custom domain
   useEffect(() => {
     if (typeof window !== 'undefined' && window.location.hostname.endsWith('.onrender.com')) {
       const search = window.location.search || '';
@@ -184,12 +315,13 @@ export default function App() {
     }
   }, []);
 
-  // Apply saved interface preferences (theme/compact/animations) immediately
   useEffect(() => {
     try {
       const raw = localStorage.getItem('syncink_prefs');
       if (raw) applyPrefs(JSON.parse(raw));
-    } catch { /* ignore */ }
+    } catch {
+      // ignore invalid stored prefs
+    }
   }, []);
 
   useEffect(() => {
@@ -198,16 +330,16 @@ export default function App() {
       return;
     }
 
-    setSelectedGuild(current => {
+    setSelectedGuild((current) => {
       const savedId = localStorage.getItem('syncink_selected_guild');
-      const next = guilds.find(g => g.id === current?.id)
-        ?? guilds.find(g => g.id === savedId)
-        ?? guilds[0];
+      const next =
+        guilds.find((g) => g.id === current?.id) ??
+        guilds.find((g) => g.id === savedId) ??
+        guilds[0];
       return next ?? null;
     });
   }, [guilds]);
 
-  // On mount, check if already logged in (cookie session or token from redirect)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const loginStatus = params.get('login');
@@ -217,28 +349,29 @@ export default function App() {
       setAuthToken(tokenFromUrl);
     }
 
-    API.session().then(async u => {
+    API.session().then(async (u) => {
       if (u) {
         setUser(u);
         const gs = await API.guilds();
         setGuilds(gs);
         if (gs.length > 0) {
           const savedId = localStorage.getItem('syncink_selected_guild');
-          const found = gs.find(g => g.id === savedId);
+          const found = gs.find((g) => g.id === savedId);
           setSelectedGuild(found || gs[0]);
         }
         if (loginStatus === 'success') {
-          // Clean URL parameters while retaining the current path
-          const cleanPath = (window.location.pathname && window.location.pathname.startsWith('/dashboard/voice'))
-            ? window.location.pathname
-            : '/dashboard/voice';
+          const cleanPath =
+            window.location.pathname && window.location.pathname.startsWith('/dashboard/voice')
+              ? window.location.pathname
+              : '/dashboard/voice';
           window.history.replaceState({}, '', cleanPath);
-          addToast('success', `Welcome back, ${u.globalName ?? u.username}! 👋`);
+          addToast('success', `Welcome back, ${u.globalName ?? u.username}!`);
         }
       } else if (loginStatus === 'failed') {
-        const cleanPath = (window.location.pathname && window.location.pathname.startsWith('/dashboard/voice'))
-          ? window.location.pathname
-          : '/dashboard/voice';
+        const cleanPath =
+          window.location.pathname && window.location.pathname.startsWith('/dashboard/voice')
+            ? window.location.pathname
+            : '/dashboard/voice';
         window.history.replaceState({}, '', cleanPath);
         addToast('error', 'Login failed. Please try again.');
       }
@@ -247,10 +380,10 @@ export default function App() {
   }, []);
 
   const handleLogin = useCallback(() => {
-    // Preserve current website origin and subpath for post-login redirect
-    const returnUrl = (typeof window !== 'undefined' && window.location.origin)
-      ? `${window.location.origin}/dashboard/voice`
-      : 'https://syncink.site/dashboard/voice';
+    const returnUrl =
+      typeof window !== 'undefined' && window.location.origin
+        ? `${window.location.origin}/dashboard/voice`
+        : 'https://syncink.site/dashboard/voice';
     window.location.href = resolveApiUrl(`/api/auth/login?return_to=${encodeURIComponent(returnUrl)}`);
   }, []);
 
@@ -261,47 +394,123 @@ export default function App() {
     setSelectedGuild(null);
     localStorage.removeItem('syncink_selected_guild');
     addToast('info', 'You have been logged out.');
-  }, []);
-
-  if (loading) {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', background: 'var(--bg-primary)' }}>
-        <div style={{ textAlign: 'center' }}>
-          <img src={LOGO_URL} alt="Syncink Voice" style={{ width: 72, height: 72, borderRadius: '50%', marginBottom: 16, opacity: 0.9 }} />
-          <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Loading...</div>
-        </div>
-      </div>
-    );
-  }
+  }, [addToast]);
 
   return (
-    <BrowserRouter basename={getBasename()}>
-      <Routes>
-        <Route path="/privacy" element={<PublicLayout user={user} onLogout={handleLogout}><motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.2 }}><Privacy /></motion.div></PublicLayout>} />
-        <Route path="/terms" element={<PublicLayout user={user} onLogout={handleLogout}><motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.2 }}><Terms /></motion.div></PublicLayout>} />
-        <Route path="/faq" element={<PublicLayout user={user} onLogout={handleLogout}><motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.2 }}><FAQ /></motion.div></PublicLayout>} />
-        <Route path="/guide" element={<PublicLayout user={user} onLogout={handleLogout}><motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.2 }}><Guide /></motion.div></PublicLayout>} />
-        <Route path="/status" element={<PublicLayout user={user} onLogout={handleLogout}><motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={{ duration: 0.2 }}><Status /></motion.div></PublicLayout>} />
-        
-        <Route path="*" element={
-          !user ? (
-            <LoginPage onLogin={handleLogin} />
-          ) : (
-            <DashboardLayout
-              user={user}
-              guilds={guilds}
-              selectedGuild={selectedGuild}
-              onSelectGuild={(g) => {
-                localStorage.setItem('syncink_selected_guild', g.id);
-                setSelectedGuild(g);
+    <MotionConfig reducedMotion="user">
+      <LiquidProvider>
+        {loading ? (
+          <div
+            style={{
+              minHeight: '100vh',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 20,
+            }}
+          >
+            <LiquidGlass
+              variant="surface"
+              accent="blue"
+              style={{
+                padding: '28px 34px',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 14,
               }}
-              onLogout={handleLogout}
-              addToast={addToast}
-            />
-          )
-        } />
-      </Routes>
-      <ToastContainer toasts={toasts} onRemove={removeToast} />
-    </BrowserRouter>
+            >
+              <div className="brand-avatar-ring" style={{ width: 52, height: 52 }}>
+                <img src={LOGO_URL} alt="SyncInk Voice" />
+              </div>
+              <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-strong)' }}>
+                Initializing SyncInk Voice
+              </div>
+              <div className="status-pill status-pill-blue">
+                <span className="status-dot status-dot-live" />
+                <span>Syncing session</span>
+              </div>
+            </LiquidGlass>
+          </div>
+        ) : (
+          <BrowserRouter basename={getBasename()}>
+            <Routes>
+              <Route
+                path="/privacy"
+                element={
+                  <PublicLayout user={user} onLogout={handleLogout}>
+                    <motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                      <Privacy />
+                    </motion.div>
+                  </PublicLayout>
+                }
+              />
+              <Route
+                path="/terms"
+                element={
+                  <PublicLayout user={user} onLogout={handleLogout}>
+                    <motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                      <Terms />
+                    </motion.div>
+                  </PublicLayout>
+                }
+              />
+              <Route
+                path="/faq"
+                element={
+                  <PublicLayout user={user} onLogout={handleLogout}>
+                    <motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                      <FAQ />
+                    </motion.div>
+                  </PublicLayout>
+                }
+              />
+              <Route
+                path="/guide"
+                element={
+                  <PublicLayout user={user} onLogout={handleLogout}>
+                    <motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                      <Guide />
+                    </motion.div>
+                  </PublicLayout>
+                }
+              />
+              <Route
+                path="/status"
+                element={
+                  <PublicLayout user={user} onLogout={handleLogout}>
+                    <motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
+                      <Status />
+                    </motion.div>
+                  </PublicLayout>
+                }
+              />
+
+              <Route
+                path="*"
+                element={
+                  !user ? (
+                    <LoginPage onLogin={handleLogin} />
+                  ) : (
+                    <DashboardLayout
+                      user={user}
+                      guilds={guilds}
+                      selectedGuild={selectedGuild}
+                      onSelectGuild={(g) => {
+                        localStorage.setItem('syncink_selected_guild', g.id);
+                        setSelectedGuild(g);
+                      }}
+                      onLogout={handleLogout}
+                      addToast={addToast}
+                    />
+                  )
+                }
+              />
+            </Routes>
+            <ToastContainer toasts={toasts} onRemove={removeToast} />
+          </BrowserRouter>
+        )}
+      </LiquidProvider>
+    </MotionConfig>
   );
 }

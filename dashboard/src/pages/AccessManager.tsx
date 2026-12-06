@@ -1,7 +1,19 @@
-import { useState, useEffect } from 'react';
-import { Save, Shield, ShieldCheck, Plus, X, AlertTriangle, Loader2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Shield,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
 import { InfoBanner } from '../components/layout/InfoBanner';
+import { Modal } from '../components/ui/Modal';
+import { LiquidButton } from '../components/liquid/LiquidSurface';
 import { fetchJsonWithRetry } from '../api';
+import { SkeletonCard } from '../components/ui/SkeletonLoader';
 
 interface Role {
   id: string;
@@ -19,40 +31,50 @@ interface AccessManagerProps {
 
 export type AccessLevel = 'low' | 'medium' | 'high' | 'critical' | 'developer';
 
-const ACCESS_LEVEL_META: Record<AccessLevel, { label: string; description: string; tone: string; iconUrl: string; gradientText?: string }> = {
+export interface IAccessRole {
+  roleId: string;
+  level: AccessLevel;
+}
+
+const ACCESS_LEVEL_META: Record<
+  AccessLevel,
+  { label: string; description: string; tone: string; iconUrl: string; gradientText?: string }
+> = {
   developer: {
     label: 'Developer',
-    description: 'Manage server settings, toggles, and most dashboard sections.',
-    tone: '#3b82f6',
+    description: 'Full configuration access including server rules and branding.',
+    tone: '#60a5fa',
     iconUrl: 'https://cdn.discordapp.com/emojis/1519379532409344142.png',
-    gradientText: 'linear-gradient(90deg, #3b82f6 0%, #8b5cf6 50%, #f472b6 100%)'
+    gradientText: 'linear-gradient(90deg, #60a5fa 0%, #a78bfa 50%, #f472b6 100%)',
   },
   critical: {
     label: 'Owner',
-    description: 'Manage server settings, toggles, and most dashboard sections.',
+    description: 'Unrestricted console administration and identity controls.',
     tone: '#f472b6',
     iconUrl: 'https://cdn.discordapp.com/emojis/1513803214674464788.webp?size=40',
-    gradientText: 'linear-gradient(90deg, #8b5cf6 0%, #f472b6 50%, #fb923c 100%)'
+    gradientText: 'linear-gradient(90deg, #a78bfa 0%, #f472b6 50%, #fb923c 100%)',
   },
   high: {
     label: 'Administrator',
-    description: 'Manage server settings, toggles, and most dashboard sections.',
-    tone: '#ef4444',
-    iconUrl: 'https://cdn.discordapp.com/emojis/1518924309668823160.webp?size=40'
+    description: 'Manage setups, toggles, access rules, and logs.',
+    tone: '#f87171',
+    iconUrl: 'https://cdn.discordapp.com/emojis/1518924309668823160.webp?size=40',
   },
   medium: {
     label: 'Moderator',
-    description: 'Manage voice room tools and approved moderation pages.',
-    tone: '#06b6d4',
-    iconUrl: 'https://cdn.discordapp.com/emojis/1518924931482779809.webp?size=40'
+    description: 'Manage voice room setups and moderation logs.',
+    tone: '#22d3ee',
+    iconUrl: 'https://cdn.discordapp.com/emojis/1518924931482779809.webp?size=40',
   },
   low: {
     label: 'Staff',
-    description: 'Access low-level dashboard settings such as Interface.',
-    tone: '#6366f1',
-    iconUrl: 'https://cdn.discordapp.com/emojis/1513328514529624185.webp?size=40'
+    description: 'Access UI personalization and personal defaults.',
+    tone: '#818cf8',
+    iconUrl: 'https://cdn.discordapp.com/emojis/1513328514529624185.webp?size=40',
   },
 };
+
+const TIER_ORDER: AccessLevel[] = ['developer', 'critical', 'high', 'medium', 'low'];
 
 const ADMIN_MASK = 1n << 3n;
 const MANAGE_GUILD_MASK = 1n << 5n;
@@ -66,25 +88,20 @@ const safePermissions = (value?: string) => {
   }
 };
 
-const getSuggestedLevel = (role: Role, allRoles: Role[]) => {
+const getSuggestedLevel = (role: Role, allRoles: Role[]): AccessLevel => {
   const name = role.name.toLowerCase();
   const perms = safePermissions(role.permissions);
-  if (name.includes('dev')) return 'developer' as const;
-  if (name.includes('owner')) return 'critical' as const;
-  if (name.includes('admin') || (perms & ADMIN_MASK) === ADMIN_MASK) return 'critical' as const;
-  if (name.includes('mod') || name.includes('manager') || (perms & MANAGE_GUILD_MASK) === MANAGE_GUILD_MASK) return 'high' as const;
-
-  const index = allRoles.findIndex(r => r.id === role.id);
+  if (name.includes('dev')) return 'developer';
+  if (name.includes('owner')) return 'critical';
+  if (name.includes('admin') || (perms & ADMIN_MASK) === ADMIN_MASK) return 'critical';
+  if (name.includes('mod') || name.includes('manager') || (perms & MANAGE_GUILD_MASK) === MANAGE_GUILD_MASK)
+    return 'high';
+  const index = allRoles.findIndex((r) => r.id === role.id);
   const ratio = index >= 0 ? index / Math.max(allRoles.length, 1) : 1;
-  if (ratio < 0.25) return 'high' as const;
-  if (ratio < 0.55) return 'medium' as const;
-  return 'low' as const;
+  if (ratio < 0.25) return 'high';
+  if (ratio < 0.55) return 'medium';
+  return 'low';
 };
-
-export interface IAccessRole {
-  roleId: string;
-  level: AccessLevel;
-}
 
 export default function AccessManager({ guildId, permissionLevel, addToast }: AccessManagerProps) {
   const [allowedRoles, setAllowedRoles] = useState<IAccessRole[]>([]);
@@ -92,76 +109,69 @@ export default function AccessManager({ guildId, permissionLevel, addToast }: Ac
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
-  
+  const [roleSearch, setRoleSearch] = useState('');
   const [fetchError, setFetchError] = useState(false);
-  
-  const loadData = () => {
-    if (!guildId) return;
+
+  const loadData = useCallback(() => {
+    if (!guildId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setFetchError(false);
-    setAllowedRoles([]);
-    setAllRoles([]);
-    setShowAdd(false);
-    
+
     Promise.all([
       fetchJsonWithRetry<{ roles?: Role[] }>(`/api/guilds/${guildId}/roles`, { credentials: 'include' }),
-      fetchJsonWithRetry<{ allowedRoles?: IAccessRole[] }>(`/api/guilds/${guildId}/access`, { credentials: 'include' })
-    ]).then(([rolesData, accessData]) => {
-      if (!rolesData.ok) throw new Error((rolesData.data as any)?.error || 'Failed to load roles');
-      if (!accessData.ok) throw new Error((accessData.data as any)?.error || 'Failed to load access rules');
-
-      setAllRoles(rolesData.data?.roles || []);
-      setAllowedRoles(accessData.data?.allowedRoles || []);
-      setLoading(false);
-    }).catch(() => {
-      setFetchError(true);
-      setLoading(false);
-    });
-  };
+      fetchJsonWithRetry<{ allowedRoles?: IAccessRole[] }>(`/api/guilds/${guildId}/access`, { credentials: 'include' }),
+    ])
+      .then(([rolesRes, accessRes]) => {
+        if (!rolesRes.ok || !accessRes.ok) throw new Error('Failed to load access control');
+        setAllRoles(rolesRes.data?.roles ?? []);
+        setAllowedRoles(accessRes.data?.allowedRoles ?? []);
+      })
+      .catch(() => setFetchError(true))
+      .finally(() => setLoading(false));
+  }, [guildId]);
 
   useEffect(() => {
     loadData();
-  }, [guildId]);
+  }, [loadData]);
 
   const handleSave = async () => {
     if (!guildId) return;
     setSaving(true);
     try {
-      const res = await fetchJsonWithRetry<{ success?: boolean; error?: string }>(`/api/guilds/${guildId}/access`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ allowedRoles }),
-      });
-      if (!res.ok) throw new Error((res.data as any)?.error || 'Failed to save access rules');
-      addToast('success', 'Dashboard access rules saved successfully!');
-    } catch (error) {
-      addToast('error', error instanceof Error ? error.message : 'Failed to save access rules.');
+      const res = await fetchJsonWithRetry<{ success?: boolean; error?: string }>(
+        `/api/guilds/${guildId}/access`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ allowedRoles }),
+        },
+      );
+      if (!res.ok) throw new Error(res.data?.error || 'Failed to save access rules');
+      addToast('success', 'Dashboard access rules saved!');
+    } catch (err) {
+      addToast('error', err instanceof Error ? err.message : 'Failed to save access rules');
     } finally {
       setSaving(false);
     }
   };
 
-  const addRole = (role: Role) => {
-    const suggested = getSuggestedLevel(role, allRoles);
-    setAllowedRoles(prev => [...prev, { roleId: role.id, level: suggested }]);
-    setShowAdd(false);
-  };
-
-  const removeRole = (roleId: string) => {
-    setAllowedRoles(prev => prev.filter(r => r.roleId !== roleId));
-  };
-
-  const changeLevel = (roleId: string, level: AccessLevel) => {
-    setAllowedRoles(prev => prev.map(r => r.roleId === roleId ? { ...r, level } : r));
-  };
+  const unassignedRoles = useMemo(() => {
+    const q = roleSearch.trim().toLowerCase();
+    return allRoles
+      .filter((r) => !allowedRoles.some((a) => a.roleId === r.id))
+      .filter((r) => (!q ? true : r.name.toLowerCase().includes(q)));
+  }, [allRoles, allowedRoles, roleSearch]);
 
   if (!guildId) {
     return (
       <div className="page-content">
-        <div style={{ display:'flex', alignItems:'center', justifyContent:'center', height:300, flexDirection:'column', gap:16, color:'var(--text-muted)' }}>
-          <Shield size={48} style={{ opacity:0.3 }} />
-          <div style={{ fontSize:16, fontWeight:600 }}>Select a server from the sidebar</div>
+        <div className="card liquid-glass liquid-glass-surface" style={{ textAlign: 'center', padding: 48 }}>
+          <Shield size={40} style={{ color: 'var(--text-dim)', marginBottom: 12 }} />
+          <div style={{ fontSize: 16, fontWeight: 600 }}>Select a server from the sidebar</div>
         </div>
       </div>
     );
@@ -170,15 +180,15 @@ export default function AccessManager({ guildId, permissionLevel, addToast }: Ac
   if (permissionLevel !== 'Developer' && permissionLevel !== 'Owner' && permissionLevel !== 'Administrator') {
     return (
       <div className="page-content">
-        <InfoBanner message="You need to be an Administrator or Owner to access this page." />
+        <InfoBanner message="Administrator or Owner permissions are required to manage role access." />
       </div>
     );
   }
+
   if (loading) {
     return (
-      <div className="page-content" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 200, gap: 12, color: 'var(--text-muted)' }}>
-        <Loader2 size={22} style={{ animation: 'spin 1s linear infinite' }} />
-        <span>Loading access rules...</span>
+      <div className="page-content">
+        <SkeletonCard />
       </div>
     );
   }
@@ -186,134 +196,177 @@ export default function AccessManager({ guildId, permissionLevel, addToast }: Ac
   if (fetchError) {
     return (
       <div className="page-content">
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: 200, gap: 16, background: 'var(--bg-card)', borderRadius: 14, border: '1px solid var(--border)', textAlign: 'center', marginTop: 40 }}>
-          <div style={{ color: 'var(--error)' }}><AlertTriangle size={32} /></div>
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 16, color: 'var(--text-primary)' }}>Failed to load access rules</div>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>Please try refreshing or check your connection.</div>
-          </div>
-          <button className="btn btn-secondary btn-sm" onClick={loadData}>Retry</button>
+        <div className="card liquid-glass liquid-glass-surface" style={{ textAlign: 'center', padding: 40 }}>
+          <AlertTriangle size={34} style={{ color: '#f87171', marginBottom: 10 }} />
+          <div style={{ fontSize: 16, fontWeight: 600 }}>Failed to load dashboard access rules</div>
+          <LiquidButton tone="primary" className="btn-sm" onClick={loadData} style={{ marginTop: 14 }}>
+            <RefreshCw size={13} />
+            <span>Retry</span>
+          </LiquidButton>
         </div>
       </div>
     );
   }
 
-  const addableRoles = allRoles.filter(r => !allowedRoles.some(ar => ar.roleId === r.id));
-  const levelCounts: Record<AccessLevel, number> = {
-    developer: allowedRoles.filter(r => r.level === 'developer').length,
-    critical: allowedRoles.filter(r => r.level === 'critical').length,
-    high: allowedRoles.filter(r => r.level === 'high').length,
-    medium: allowedRoles.filter(r => r.level === 'medium').length,
-    low: allowedRoles.filter(r => r.level === 'low').length,
-  };
-
   return (
     <div className="page-content">
-      <InfoBanner message="Owner, Administrator, and Moderator access is tiered automatically. Higher tiers always outrank lower tiers." />
-      
-      <div className="page-header" style={{ marginTop: 20 }}>
+      <InfoBanner message="Owner and Administrator permissions are inherited automatically. Need help? Visit our" />
+
+      <div className="page-header">
         <div>
-          <div className="page-title">Dashboard Access Manager</div>
-          <div className="page-subtitle">Select which Discord roles can open the dashboard and assign them the right access tier.</div>
+          <h1 className="page-title">Dashboard Access Manager</h1>
+          <p className="page-subtitle">
+            Delegate web dashboard access cleanly by assigning Discord roles to permission tiers
+          </p>
         </div>
-        <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
-          {saving ? 'Saving...' : <><Save size={16} /> Save Changes</>}
-        </button>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+          <LiquidButton tone="glass" className="btn-sm" onClick={() => setShowAdd(true)}>
+            <Plus size={14} />
+            <span>Add Role</span>
+          </LiquidButton>
+          <LiquidButton tone="primary" className="btn-sm" onClick={handleSave} disabled={saving}>
+            <Save size={14} />
+            <span>{saving ? 'Saving...' : 'Save Access Rules'}</span>
+          </LiquidButton>
+        </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 12, marginBottom: 18 }}>
-        {(['critical', 'developer', 'high', 'medium', 'low'] as AccessLevel[]).map((level) => (
-          <div key={level} className="card" style={{ padding: 16, borderColor: 'var(--border)', background: 'var(--bg-card)' }}>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>Access Tier</div>
-            <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-              <div>
-                <div style={{ fontSize: 18, fontWeight: 800, color: ACCESS_LEVEL_META[level].tone, display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <img src={ACCESS_LEVEL_META[level].iconUrl} style={{ width: 18, height: 18, objectFit: 'contain' }} alt="" />
-                  {ACCESS_LEVEL_META[level].gradientText ? (
-                    <span style={{
-                      background: ACCESS_LEVEL_META[level].gradientText,
-                      WebkitBackgroundClip: 'text',
-                      WebkitTextFillColor: 'transparent',
-                      backgroundClip: 'text',
-                      color: 'transparent'
-                    }}>
-                      {ACCESS_LEVEL_META[level].label}
-                    </span>
-                  ) : (
-                    ACCESS_LEVEL_META[level].label
-                  )}
+      {/* 5-Tier Overview Grid (5 col PC -> 3 col tablet -> 1 col mobile) */}
+      <div className="tiers-grid" style={{ marginBottom: 22 }}>
+        {TIER_ORDER.map((tierKey) => {
+          const meta = ACCESS_LEVEL_META[tierKey];
+          const count = allowedRoles.filter((r) => r.level === tierKey).length;
+          return (
+            <div key={tierKey} className="tier-card liquid-glass liquid-glass-surface rounded-2xl" style={{ padding: 15 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                  <img src={meta.iconUrl} alt={meta.label} style={{ width: 16, height: 16, objectFit: 'contain' }} />
+                  <span
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: 600,
+                      color: meta.tone,
+                      ...(meta.gradientText
+                        ? {
+                            background: meta.gradientText,
+                            WebkitBackgroundClip: 'text',
+                            WebkitTextFillColor: 'transparent',
+                          }
+                        : {}),
+                    }}
+                  >
+                    {meta.label}
+                  </span>
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>{ACCESS_LEVEL_META[level].description}</div>
+                <span className="status-pill tabular-nums" style={{ fontSize: 10.5, padding: '2px 7px' }}>
+                  {count}
+                </span>
               </div>
-              <div style={{ minWidth: 44, height: 44, borderRadius: 12, background: `${ACCESS_LEVEL_META[level].tone}22`, border: `1px solid ${ACCESS_LEVEL_META[level].tone}55`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, color: ACCESS_LEVEL_META[level].tone }}>
-                {levelCounts[level]}
-              </div>
+              <p style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                {meta.description}
+              </p>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
-      <div className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <ShieldCheck size={20} color="var(--primary)" />
-            <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Allowed Roles</span>
+      {/* Whitelisted Roles List */}
+      <div className="card liquid-glass liquid-glass-surface">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 14 }}>
+          <div className="section-label">
+            <ShieldCheck size={16} style={{ color: '#34d399' }} />
+            <span>Whitelisted Discord Roles</span>
           </div>
-          <button className="btn btn-secondary btn-sm" onClick={() => setShowAdd(!showAdd)}>
-            <Plus size={14} /> Add Role
-          </button>
+          <span className="status-pill tabular-nums">{allowedRoles.length} assigned</span>
         </div>
-
-        {showAdd && addableRoles.length > 0 && (
-          <div style={{ marginBottom: 20, padding: 12, background: 'var(--bg-card-hover)', borderRadius: 'var(--radius-md)', maxHeight: 200, overflowY: 'auto' }}>
-            {addableRoles.map(r => (
-              <div key={r.id} onClick={() => addRole(r)} style={{ padding: '8px 12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 10, borderRadius: 8 }}>
-                <span style={{ width: 12, height: 12, borderRadius: '50%', background: r.color === '#000000' ? '#99aab5' : r.color }} />
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <span>{r.name}</span>
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{ACCESS_LEVEL_META[getSuggestedLevel(r, allRoles)].label} by default</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
 
         {allowedRoles.length === 0 ? (
-          <div className="empty-state">
-            <Shield size={32} />
-            <div style={{ marginTop: 12, fontSize: 14 }}>No roles have dashboard access yet.</div>
+          <div
+            className="liquid-glass liquid-glass-subtle rounded-xl"
+            style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)' }}
+          >
+            <p style={{ fontSize: 13.5 }}>
+              No custom roles whitelisted yet. Only Discord Owners and Administrators can open this console.
+            </p>
+            <LiquidButton tone="primary" className="btn-sm" onClick={() => setShowAdd(true)} style={{ marginTop: 14 }}>
+              <Plus size={14} />
+              <span>Whitelist First Role</span>
+            </LiquidButton>
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {allowedRoles.map(ar => {
-              const role = allRoles.find(r => r.id === ar.roleId);
-              if (!role) return null;
+            {allowedRoles.map((entry) => {
+              const role = allRoles.find((r) => r.id === entry.roleId);
               return (
-                <div key={ar.roleId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: 16, background: 'var(--bg-primary)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <span style={{ width: 14, height: 14, borderRadius: '50%', background: role.color === '#000000' ? '#99aab5' : role.color }} />
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                      <span style={{ fontWeight: 600, fontSize: 14 }}>{role.name}</span>
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {ACCESS_LEVEL_META[ar.level].label} tier
-                      </span>
+                <div
+                  key={entry.roleId}
+                  className="liquid-glass liquid-glass-subtle rounded-xl"
+                  style={{
+                    padding: '12px 14px',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                    <span
+                      style={{
+                        width: 10,
+                        height: 10,
+                        borderRadius: 9999,
+                        background: role?.color && role.color !== '#000000' ? role.color : '#818cf8',
+                        flexShrink: 0,
+                      }}
+                    />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-strong)' }}>
+                        {role?.name || `Role ${entry.roleId}`}
+                      </div>
+                      <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>
+                        {entry.roleId}
+                      </div>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                    <select 
-                      className="form-control" 
-                      style={{ width: 190, padding: '6px 12px', fontSize: 13 }}
-                      value={ar.level}
-                      onChange={(e) => changeLevel(ar.roleId, e.target.value as AccessLevel)}
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <select
+                      className="select-field"
+                      style={{ width: 'auto', minWidth: 150, padding: '6px 12px', minHeight: 34, fontSize: 12.5 }}
+                      value={entry.level}
+                      onChange={(e) => {
+                        const lvl = e.target.value as AccessLevel;
+                        setAllowedRoles((prev) =>
+                          prev.map((r) => (r.roleId === entry.roleId ? { ...r, level: lvl } : r)),
+                        );
+                      }}
                     >
-                      <option value="critical">Owner (Full Access)</option>
-                      <option value="developer">Developer (Full Access)</option>
-                      <option value="high">Administrator (Manage Server)</option>
-                      <option value="medium">Moderator (Manage VC)</option>
-                      <option value="low">Staff (Limited UI)</option>
+                      {TIER_ORDER.map((lvl) => (
+                        <option key={lvl} value={lvl}>
+                          {ACCESS_LEVEL_META[lvl].label}
+                        </option>
+                      ))}
                     </select>
-                    <button onClick={() => removeRole(ar.roleId)} style={{ background: 'none', border: 'none', color: 'var(--error)', cursor: 'pointer', padding: 4 }}>
-                      <X size={16} />
+
+                    <button
+                      type="button"
+                      onClick={() => setAllowedRoles((prev) => prev.filter((r) => r.roleId !== entry.roleId))}
+                      aria-label="Remove role"
+                      className="motion-btn-smooth"
+                      style={{
+                        width: 34,
+                        height: 34,
+                        borderRadius: 9999,
+                        border: '1px solid rgba(248, 113, 113, 0.25)',
+                        background: 'rgba(239, 68, 68, 0.14)',
+                        color: '#fca5a5',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <X size={14} />
                     </button>
                   </div>
                 </div>
@@ -322,6 +375,66 @@ export default function AccessManager({ guildId, permissionLevel, addToast }: Ac
           </div>
         )}
       </div>
+
+      {/* Add Role Modal */}
+      <Modal
+        open={showAdd}
+        onClose={() => setShowAdd(false)}
+        title="Whitelist Discord Role"
+        subtitle="Select a server role to grant tiered SyncInk Voice dashboard access"
+        maxWidth={480}
+      >
+        <div style={{ position: 'relative', marginBottom: 12 }}>
+          <Search
+            size={14}
+            style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }}
+          />
+          <input
+            className="input-field"
+            style={{ paddingLeft: 34 }}
+            placeholder="Search server roles..."
+            value={roleSearch}
+            onChange={(e) => setRoleSearch(e.target.value)}
+            autoFocus
+          />
+        </div>
+
+        <div style={{ maxHeight: 300, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {unassignedRoles.length === 0 ? (
+            <div style={{ padding: 24, textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
+              No matching unassigned roles found.
+            </div>
+          ) : (
+            unassignedRoles.map((role) => (
+              <button
+                key={role.id}
+                type="button"
+                onClick={() => {
+                  const suggested = getSuggestedLevel(role, allRoles);
+                  setAllowedRoles((prev) => [...prev, { roleId: role.id, level: suggested }]);
+                  setShowAdd(false);
+                  setRoleSearch('');
+                }}
+                className="guild-option liquid-glass liquid-glass-subtle"
+              >
+                <span
+                  style={{
+                    width: 10,
+                    height: 10,
+                    borderRadius: 9999,
+                    background: role.color && role.color !== '#000000' ? role.color : '#818cf8',
+                    flexShrink: 0,
+                  }}
+                />
+                <span style={{ flex: 1, fontSize: 13, fontWeight: 500, color: 'var(--text-strong)' }}>
+                  @{role.name}
+                </span>
+                <Plus size={14} style={{ color: '#818cf8' }} />
+              </button>
+            ))
+          )}
+        </div>
+      </Modal>
     </div>
   );
 }

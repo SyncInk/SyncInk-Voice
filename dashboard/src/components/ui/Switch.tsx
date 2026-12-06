@@ -1,15 +1,26 @@
+import type { ChangeEvent } from 'react';
+
 interface SwitchProps {
   checked: boolean;
-  onChange: (val: boolean) => void;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
   label?: string;
 }
 
-export const Switch = ({ checked, onChange, label }: SwitchProps) => (
-  <div className="switch-wrapper">
-    <label className="switch">
-      <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} />
-      <span className="switch-track" />
+export const Switch = ({ checked, onChange, disabled, label }: SwitchProps) => {
+  const handleChange = (e: ChangeEvent<HTMLInputElement>) => {
+    onChange(e.target.checked);
+  };
+
+  return (
+    <label className="switch" aria-label={label || 'Toggle option'}>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={handleChange}
+        disabled={disabled}
+      />
+      <span className="switch-slider" />
     </label>
-    {label && <span style={{fontSize:13,color:'var(--text-secondary)'}}>{label}</span>}
-  </div>
-);
+  );
+};

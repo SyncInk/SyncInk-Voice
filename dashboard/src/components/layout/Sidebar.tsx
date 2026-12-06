@@ -1,281 +1,448 @@
-import { useState } from 'react';
-import { NavLink } from 'react-router-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { NavLink, Link } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
-  Settings, ToggleLeft, Shield, User, Globe,
-  Monitor, BookOpen, ChevronDown, Mic2,
-  Lock, HelpCircle, FileText, Plus, RefreshCw, Wrench, ChevronRight, X, Activity
+  Activity,
+  BookOpen,
+  Bot,
+  Check,
+  ChevronDown,
+  ExternalLink,
+  Globe,
+  HelpCircle,
+  Home,
+  Lock,
+  Palette,
+  Plus,
+  Search,
+  Server,
+  Settings,
+  Shield,
+  Sliders,
+  ToggleLeft,
+  Users,
+  X,
 } from 'lucide-react';
 import type { Guild } from '../../types';
 import { LOGO_URL } from '../../api';
+import { spring } from '../../lib/motion-tokens';
+
+export type PermLevel =
+  | 'Developer'
+  | 'Owner'
+  | 'Administrator'
+  | 'Moderator'
+  | 'Staff'
+  | 'Member';
+
+const IconImg = ({ src, alt }: { src: string; alt: string }) => (
+  <img
+    src={src}
+    alt={alt}
+    style={{ width: 13, height: 13, objectFit: 'contain', display: 'inline-block', flexShrink: 0 }}
+  />
+);
+
+export const PERM_META: Record<
+  PermLevel,
+  { color: string; bg: string; icon: React.ReactNode; label: string; gradientText?: string }
+> = {
+  Developer: {
+    color: '#60a5fa',
+    bg: 'rgba(59,130,246,0.14)',
+    icon: <IconImg src="https://cdn.discordapp.com/emojis/1519379532409344142.png" alt="Developer" />,
+    label: 'Developer',
+    gradientText: 'linear-gradient(90deg, #60a5fa 0%, #a78bfa 50%, #f472b6 100%)',
+  },
+  Owner: {
+    color: '#f472b6',
+    bg: 'rgba(244,114,182,0.14)',
+    icon: <IconImg src="https://cdn.discordapp.com/emojis/1513803214674464788.webp?size=40" alt="Owner" />,
+    label: 'Owner',
+    gradientText: 'linear-gradient(90deg, #a78bfa 0%, #f472b6 50%, #fb923c 100%)',
+  },
+  Administrator: {
+    color: '#f87171',
+    bg: 'rgba(239,68,68,0.14)',
+    icon: <IconImg src="https://cdn.discordapp.com/emojis/1518924309668823160.webp?size=40" alt="Administrator" />,
+    label: 'Administrator',
+  },
+  Moderator: {
+    color: '#22d3ee',
+    bg: 'rgba(6,182,212,0.14)',
+    icon: <IconImg src="https://cdn.discordapp.com/emojis/1518924931482779809.webp?size=40" alt="Moderator" />,
+    label: 'Moderator',
+  },
+  Staff: {
+    color: '#818cf8',
+    bg: 'rgba(99,102,241,0.14)',
+    icon: <IconImg src="https://cdn.discordapp.com/emojis/1513328514529624185.webp?size=40" alt="Staff" />,
+    label: 'Staff',
+  },
+  Member: {
+    color: '#94a3b8',
+    bg: 'rgba(148,163,184,0.12)',
+    icon: <Users size={11} />,
+    label: 'Member',
+  },
+};
+
+export const NAV_ACCESS: Record<string, Record<PermLevel, boolean>> = {
+  '/': { Developer: true, Owner: true, Administrator: true, Moderator: true, Staff: true, Member: true },
+  '/setup': { Developer: true, Owner: true, Administrator: true, Moderator: true, Staff: false, Member: false },
+  '/server-toggles': { Developer: true, Owner: true, Administrator: true, Moderator: false, Staff: false, Member: false },
+  '/role-toggles': { Developer: true, Owner: true, Administrator: true, Moderator: false, Staff: false, Member: false },
+  '/misc': { Developer: true, Owner: true, Administrator: true, Moderator: true, Staff: false, Member: false },
+  '/bot-profile': { Developer: true, Owner: true, Administrator: true, Moderator: false, Staff: false, Member: false },
+  '/global-profile': { Developer: true, Owner: true, Administrator: true, Moderator: true, Staff: true, Member: true },
+  '/access': { Developer: true, Owner: true, Administrator: true, Moderator: false, Staff: false, Member: false },
+  '/interface': { Developer: true, Owner: true, Administrator: true, Moderator: true, Staff: true, Member: true },
+  '/invite': { Developer: true, Owner: true, Administrator: true, Moderator: true, Staff: true, Member: true },
+  '/guide': { Developer: true, Owner: true, Administrator: true, Moderator: true, Staff: true, Member: true },
+  '/status': { Developer: true, Owner: true, Administrator: true, Moderator: true, Staff: true, Member: true },
+};
 
 interface SidebarProps {
   guilds: Guild[];
   selectedGuild: Guild | null;
   onSelectGuild: (g: Guild) => void;
-  mobileOpen?: boolean;
-  onMobileClose?: () => void;
+  mobileOpen: boolean;
+  onMobileClose: () => void;
 }
 
-export type PermLevel = 'Developer' | 'Owner' | 'Administrator' | 'Moderator' | 'Staff' | 'Member';
+export const Sidebar = ({
+  guilds,
+  selectedGuild,
+  onSelectGuild,
+  mobileOpen,
+  onMobileClose,
+}: SidebarProps) => {
+  const [guildOpen, setGuildOpen] = useState(false);
+  const [guildQuery, setGuildQuery] = useState('');
+  const dropRef = useRef<HTMLDivElement>(null);
 
-const IconImg = ({ src }: { src: string }) => <img src={src} style={{ width: 12, height: 12, objectFit: 'contain' }} alt="" />;
+  const permLevel = (selectedGuild?.permissionLevel as PermLevel) ?? 'Member';
+  const perm = PERM_META[permLevel] ?? PERM_META.Member;
 
-const PERM_CONFIG: Record<PermLevel, { color: string; bg: string; icon: React.ReactNode; label: string; gradientText?: string }> = {
-  Developer:     { color: '#3b82f6', bg: 'rgba(59,130,246,0.12)',  icon: <IconImg src="https://cdn.discordapp.com/emojis/1519379532409344142.png" />, label: 'Developer', gradientText: 'linear-gradient(90deg, #3b82f6 0%, #8b5cf6 50%, #f472b6 100%)' },
-  Owner:         { color: '#f472b6', bg: 'rgba(244,114,182,0.12)',  icon: <IconImg src="https://cdn.discordapp.com/emojis/1513803214674464788.webp?size=40" />, label: 'Owner', gradientText: 'linear-gradient(90deg, #8b5cf6 0%, #f472b6 50%, #fb923c 100%)' },
-  Administrator: { color: '#ef4444', bg: 'rgba(239,68,68,0.12)',    icon: <IconImg src="https://cdn.discordapp.com/emojis/1518924309668823160.webp?size=40" />, label: 'Administrator' },
-  Moderator:     { color: '#06b6d4', bg: 'rgba(6,182,212,0.12)',    icon: <IconImg src="https://cdn.discordapp.com/emojis/1518924931482779809.webp?size=40" />, label: 'Moderator'     },
-  Staff:         { color: '#6366f1', bg: 'rgba(99,102,241,0.12)',   icon: <IconImg src="https://cdn.discordapp.com/emojis/1513328514529624185.webp?size=40" />, label: 'Staff'         },
-  Member:        { color: '#6b7280', bg: 'rgba(107,114,128,0.12)',  icon: <User   size={10} />, label: 'Member'        },
-};
+  useEffect(() => {
+    const onOutside = (e: MouseEvent) => {
+      if (dropRef.current && !dropRef.current.contains(e.target as Node)) {
+        setGuildOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setGuildOpen(false);
+        if (mobileOpen) onMobileClose();
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [mobileOpen, onMobileClose]);
 
-const PermBadge = ({ level }: { level: PermLevel }) => {
-  const cfg = PERM_CONFIG[level] ?? PERM_CONFIG.Member;
-  return (
-    <span style={{
-      display: 'inline-flex', alignItems: 'center', gap: 4,
-      fontSize: 10, fontWeight: 700, letterSpacing: '0.05em',
-      color: cfg.color, background: cfg.bg,
-      padding: '2px 7px', borderRadius: 20,
-    }}>
-      {cfg.icon}
-      {cfg.gradientText ? (
-        <span style={{
-          background: cfg.gradientText,
-          WebkitBackgroundClip: 'text',
-          WebkitTextFillColor: 'transparent',
-          backgroundClip: 'text',
-          color: 'transparent'
-        }}>
-          {cfg.label}
-        </span>
-      ) : (
-        cfg.label
-      )}
-    </span>
-  );
-};
+  const filteredGuilds = useMemo(() => {
+    const q = guildQuery.trim().toLowerCase();
+    if (!q) return guilds;
+    return guilds.filter((g) => g.name.toLowerCase().includes(q));
+  }, [guilds, guildQuery]);
 
-const getRequirementLabel = (to: string) => {
-  if (to === '/access' || to === '/bot-profile' || to === '/misc') {
-    return 'Owner / Administrator';
-  }
+  const getGuildIcon = (g: Guild) =>
+    g.icon ? `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=64` : null;
 
-  if (to === '/server-toggles') {
-    return 'Moderator / Above';
-  }
+  const renderNavLink = (
+    to: string,
+    icon: React.ReactNode,
+    label: string,
+    externalAccess = false,
+  ) => {
+    const allowed = externalAccess || (NAV_ACCESS[to]?.[permLevel] ?? false);
+    if (!allowed) {
+      return (
+        <div
+          key={to}
+          className="nav-item locked"
+          title={`Requires higher server permissions (${permLevel})`}
+        >
+          <span className="nav-item-left">
+            {icon}
+            <span className="nav-item-label">{label}</span>
+          </span>
+          <Lock size={12} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+        </div>
+      );
+    }
 
-  if (to === '/setup' || to === '/role-toggles' || to === '/interface') {
-    return 'Staff / Above';
-  }
-
-  return 'Available to all';
-};
-
-export const NAV_ACCESS: Record<string, Record<PermLevel, boolean>> = {
-  '/setup':          { Developer: true, Owner: true,  Administrator: true,  Moderator: true,  Staff: true,  Member: false },
-  '/server-toggles': { Developer: true, Owner: true,  Administrator: true,  Moderator: true,  Staff: false, Member: false },
-  '/role-toggles':   { Developer: true, Owner: true,  Administrator: true,  Moderator: true,  Staff: true,  Member: false },
-  '/access':         { Developer: true, Owner: true,  Administrator: true,  Moderator: false, Staff: false, Member: false },
-  '/misc':           { Developer: true, Owner: true,  Administrator: true,  Moderator: false, Staff: false, Member: false },
-  '/bot-profile':    { Developer: true, Owner: true,  Administrator: true,  Moderator: false, Staff: false, Member: false },
-  '/interface':      { Developer: true, Owner: true,  Administrator: true,  Moderator: true,  Staff: true,  Member: false },
-  '/global-profile': { Developer: true, Owner: true,  Administrator: true,  Moderator: true,  Staff: true,  Member: true  },
-  '/invite':         { Developer: true, Owner: true,  Administrator: true,  Moderator: true,  Staff: true,  Member: true  },
-  '/guide':          { Developer: true, Owner: true,  Administrator: true,  Moderator: true,  Staff: true,  Member: true  },
-  '/status':         { Developer: true, Owner: true,  Administrator: true,  Moderator: true,  Staff: true,  Member: true  },
-  '/faq':            { Developer: true, Owner: true,  Administrator: true,  Moderator: true,  Staff: true,  Member: true  },
-  '/privacy':        { Developer: true, Owner: true,  Administrator: true,  Moderator: true,  Staff: true,  Member: true  },
-  '/terms':          { Developer: true, Owner: true,  Administrator: true,  Moderator: true,  Staff: true,  Member: true  },
-};
-
-const NavItem = ({
-  to, icon, label, permLevel, onClick,
-}: { to: string; icon: React.ReactNode; label: string; permLevel: PermLevel; onClick?: () => void }) => {
-  const allowed = NAV_ACCESS[to]?.[permLevel] ?? false;
-
-  if (!allowed) {
     return (
-      <div
-        title={`Requires ${getRequirementLabel(to)}`}
-        style={{
-          display: 'flex', alignItems: 'center', gap: 10,
-          padding: '10px 12px', borderRadius: 12, margin: '1px 0',
-          color: 'var(--text-muted)', opacity: 0.72, cursor: 'not-allowed',
-          fontSize: 13, userSelect: 'none',
-          background: 'linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01))',
-          border: '1px solid rgba(255,255,255,0.04)',
-        }}
+      <NavLink
+        key={to}
+        to={to}
+        end={to === '/'}
+        onClick={onMobileClose}
+        className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
       >
-        <span style={{ opacity: 0.62 }}>{icon}</span>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
-          <span style={{ fontWeight: 600 }}>{label}</span>
-          <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>{getRequirementLabel(to)}</span>
-        </div>
-        <Lock size={11} style={{ marginLeft: 'auto', opacity: 0.75 }} />
-      </div>
+        <span className="nav-item-left">
+          {icon}
+          <span className="nav-item-label">{label}</span>
+        </span>
+      </NavLink>
     );
-  }
+  };
 
   return (
-    <NavLink 
-      to={to} 
-      onClick={onClick}
-      className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-    >
-      {icon} {label}
-    </NavLink>
-  );
-};
+    <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`} aria-label="Dashboard Navigation">
+      {/* Brand Row */}
+      <div className="sidebar-brand-row">
+        <Link to="/" onClick={onMobileClose} className="brand-mark">
+          <div className="brand-avatar-ring">
+            <img src={LOGO_URL} alt="SyncInk Voice" />
+          </div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span className="brand-title">SyncInk</span>
+              <span className="brand-tag">Voice</span>
+            </div>
+            <div style={{ fontSize: 10.5, color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+              Control Console
+            </div>
+          </div>
+        </Link>
 
-export const Sidebar = ({ guilds, selectedGuild, onSelectGuild, mobileOpen, onMobileClose }: SidebarProps) => {
-  const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState('');
-  const [legalOpen, setLegalOpen] = useState(false);
-
-  const permLevel: PermLevel = (selectedGuild?.permissionLevel as PermLevel) ?? 'Member';
-  const filtered = guilds.filter(g => g.name.toLowerCase().includes(search.toLowerCase()) && g.botPresent);
-  const iconUrl = (g: Guild) => g.icon ? `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=64` : null;
-
-  return (
-    <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}>
-      <div className="sidebar-logo">
-        <img src={LOGO_URL} alt="Syncink Voice" />
-        <span className="sidebar-logo-text">Syncink Voice</span>
-        {onMobileClose && (
-          <button 
-            type="button" 
-            className="sidebar-close-btn" 
-            onClick={onMobileClose} 
-            aria-label="Close menu"
-          >
-            <X size={18} />
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={onMobileClose}
+          aria-label="Close sidebar"
+          className="mobile-close-btn motion-btn-smooth"
+        >
+          <X size={16} />
+        </button>
       </div>
 
-      {/* Server Selector */}
-      <div className="server-selector">
-        <div className="server-selector-header" onClick={() => setOpen(o => !o)}>
-          <div className="server-icon">
-            {selectedGuild
-              ? iconUrl(selectedGuild)
-                ? <img src={iconUrl(selectedGuild)!} alt={selectedGuild.name} />
-                : selectedGuild.name[0]
-              : <Mic2 size={16} />}
-          </div>
-          <div className="server-info">
-            <div className="server-name">{selectedGuild?.name ?? 'Select a Server'}</div>
-            {selectedGuild && <PermBadge level={permLevel} />}
-          </div>
-          <ChevronDown size={14} className={`server-chevron ${open ? 'open' : ''}`} />
-        </div>
-
-        {open && (
-          <div className="server-dropdown">
-            <input
-              className="server-search"
-              placeholder="Search servers..."
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-            />
-            {filtered.map(g => {
-              const lvl = (g.permissionLevel as PermLevel) ?? 'Member';
-              return (
-                <div
-                  key={g.id}
-                  className={`server-list-item ${selectedGuild?.id === g.id ? 'active' : ''}`}
-                  onClick={() => { onSelectGuild(g); setOpen(false); setSearch(''); }}
-                >
-                  <div className="server-icon">
-                    {iconUrl(g) ? <img src={iconUrl(g)!} alt={g.name} /> : g.name[0]}
-                  </div>
-                  <div className="server-info">
-                    <div className="server-name">{g.name}</div>
-                    <PermBadge level={lvl} />
-                  </div>
-                </div>
-              );
-            })}
-            {filtered.length === 0 && (
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '8px 4px', textAlign: 'center' }}>No servers found</div>
+      {/* Guild Switcher */}
+      <div className="guild-selector-wrap" ref={dropRef}>
+        <button
+          type="button"
+          onClick={() => setGuildOpen((o) => !o)}
+          className="guild-selector-btn liquid-glass liquid-glass-subtle motion-btn-smooth"
+          aria-expanded={guildOpen}
+        >
+          <div className="guild-icon-circle">
+            {selectedGuild && getGuildIcon(selectedGuild) ? (
+              <img src={getGuildIcon(selectedGuild)!} alt={selectedGuild.name} />
+            ) : (
+              <span>{selectedGuild?.name?.charAt(0).toUpperCase() || <Server size={13} />}</span>
             )}
           </div>
-        )}
-      </div>
-
-      {/* Server Settings Nav */}
-      <div className="sidebar-section">
-        <div className="sidebar-section-title">Server Settings</div>
-        <NavItem to="/setup"          icon={<Settings    size={16} />} label="Setup"          permLevel={permLevel} onClick={onMobileClose} />
-        <NavItem to="/server-toggles" icon={<ToggleLeft  size={16} />} label="Server Toggles" permLevel={permLevel} onClick={onMobileClose} />
-        <NavItem to="/role-toggles"   icon={<Shield      size={16} />} label="Role Toggles"   permLevel={permLevel} onClick={onMobileClose} />
-        <NavItem to="/access"         icon={<Lock        size={16} />} label="Dashboard Access" permLevel={permLevel} onClick={onMobileClose} />
-        <NavItem to="/misc"           icon={<Wrench      size={16} />} label="Miscellaneous"  permLevel={permLevel} onClick={onMobileClose} />
-        <NavItem to="/bot-profile"    icon={<User        size={16} />} label="Bot Profile"     permLevel={permLevel} onClick={onMobileClose} />
-        <NavItem to="/interface"      icon={<Monitor     size={16} />} label="Interface"       permLevel={permLevel} onClick={onMobileClose} />
-      </div>
-
-      <div className="sidebar-divider" />
-
-      {/* Personal Settings Nav */}
-      <div className="sidebar-section">
-        <div className="sidebar-section-title">Personal Settings</div>
-        <NavItem to="/global-profile" icon={<Globe size={16} />} label="Global Profile" permLevel={permLevel} onClick={onMobileClose} />
-        <span className="nav-item coming-soon">
-          <User size={16} /> Server Profiles <span className="tag tag-purple" style={{ fontSize: 9, padding: '1px 6px' }}>Soon</span>
-        </span>
-      </div>
-
-      <div className="sidebar-divider" />
-
-      <div className="sidebar-section">
-        <div className="sidebar-section-title">Help & Resources</div>
-        <NavItem to="/faq" icon={<HelpCircle size={16} />} label="FAQ" permLevel={permLevel} onClick={onMobileClose} />
-        <NavItem to="/invite" icon={<Plus size={16} />} label="Invite Bot" permLevel={permLevel} onClick={onMobileClose} />
-        <NavItem to="/guide" icon={<BookOpen size={16} />} label="Dashboard Guide" permLevel={permLevel} onClick={onMobileClose} />
-        <NavItem to="/status" icon={<Activity size={16} />} label="System Status" permLevel={permLevel} onClick={onMobileClose} />
-        
-        <div 
-          onClick={() => setLegalOpen(!legalOpen)}
-          style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-            padding: '10px 12px', borderRadius: 12, margin: '1px 0',
-            color: legalOpen ? 'var(--text-primary)' : 'var(--text-muted)',
-            cursor: 'pointer', transition: 'all 0.2s', fontSize: 13, userSelect: 'none',
-            background: legalOpen ? 'rgba(255,255,255,0.03)' : 'transparent'
-          }}
-          onMouseEnter={e => {
-            if (!legalOpen) {
-              e.currentTarget.style.color = 'var(--text-primary)';
-              e.currentTarget.style.background = 'rgba(255,255,255,0.03)';
-            }
-          }}
-          onMouseLeave={e => {
-            if (!legalOpen) {
-              e.currentTarget.style.color = 'var(--text-muted)';
-              e.currentTarget.style.background = 'transparent';
-            }
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <FileText size={16} /> Legal
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div
+              style={{
+                fontSize: 13,
+                fontWeight: 600,
+                color: 'var(--text-strong)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {selectedGuild ? selectedGuild.name : 'Select a Server'}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 2 }}>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: perm.color,
+                }}
+              >
+                {perm.icon}
+                <span
+                  style={
+                    perm.gradientText
+                      ? {
+                          background: perm.gradientText,
+                          WebkitBackgroundClip: 'text',
+                          WebkitTextFillColor: 'transparent',
+                        }
+                      : undefined
+                  }
+                >
+                  {perm.label}
+                </span>
+              </span>
+              {selectedGuild && !selectedGuild.botPresent && (
+                <span
+                  style={{
+                    fontSize: 10,
+                    fontFamily: 'var(--font-mono)',
+                    color: '#fcd34d',
+                  }}
+                >
+                  · No Bot
+                </span>
+              )}
+            </div>
           </div>
-          <ChevronRight size={14} style={{ transform: legalOpen ? 'rotate(90deg)' : 'none', transition: 'transform 0.2s', opacity: 0.5 }} />
-        </div>
-        
-        {legalOpen && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginLeft: 12, paddingLeft: 12, borderLeft: '1px solid var(--border)', marginTop: 4, marginBottom: 4 }}>
-            <NavItem to="/privacy" icon={<Shield size={14} />} label="Privacy Policy" permLevel={permLevel} onClick={onMobileClose} />
-            <NavItem to="/terms" icon={<FileText size={14} />} label="Terms of Service" permLevel={permLevel} onClick={onMobileClose} />
-          </div>
-        )}
-      </div>
-
-      <div className="sidebar-bottom">
-        <button className="refresh-btn" onClick={() => window.location.reload()}>
-          <RefreshCw size={13} /> Refresh Data
+          <ChevronDown
+            size={15}
+            style={{
+              color: 'var(--text-muted)',
+              transition: 'transform 0.2s var(--ease-glass)',
+              transform: guildOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+              flexShrink: 0,
+            }}
+          />
         </button>
+
+        <AnimatePresence>
+          {guildOpen && (
+            <motion.div
+              initial={{ opacity: 0, y: -6, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -4, scale: 0.97 }}
+              transition={spring.gentle}
+              className="guild-dropdown-panel liquid-glass liquid-glass-dropdown"
+            >
+              {guilds.length > 4 && (
+                <div style={{ position: 'relative' }}>
+                  <Search
+                    size={13}
+                    style={{
+                      position: 'absolute',
+                      left: 10,
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      color: 'var(--text-dim)',
+                    }}
+                  />
+                  <input
+                    className="liquid-glass-input"
+                    style={{ padding: '6px 10px 6px 30px', minHeight: 32, fontSize: 12 }}
+                    placeholder="Filter servers..."
+                    value={guildQuery}
+                    onChange={(e) => setGuildQuery(e.target.value)}
+                    autoFocus
+                  />
+                </div>
+              )}
+
+              <div className="guild-dropdown-list">
+                {filteredGuilds.length === 0 ? (
+                  <div style={{ padding: '14px 10px', textAlign: 'center', fontSize: 12, color: 'var(--text-dim)' }}>
+                    No manageable servers found
+                  </div>
+                ) : (
+                  filteredGuilds.map((g) => {
+                    const icon = getGuildIcon(g);
+                    const active = g.id === selectedGuild?.id;
+                    return (
+                      <button
+                        key={g.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectGuild(g);
+                          setGuildOpen(false);
+                          setGuildQuery('');
+                        }}
+                        className={`guild-option ${active ? 'active' : ''}`}
+                      >
+                        <div className="guild-icon-circle" style={{ width: 26, height: 26 }}>
+                          {icon ? <img src={icon} alt={g.name} /> : g.name.charAt(0).toUpperCase()}
+                        </div>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontSize: 12.5,
+                              fontWeight: active ? 600 : 500,
+                              color: 'var(--text-strong)',
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {g.name}
+                          </div>
+                          <div style={{ fontSize: 10.5, color: 'var(--text-dim)' }}>
+                            {g.botPresent ? 'Bot active' : 'Invite required'} · {g.permissionLevel || 'Member'}
+                          </div>
+                        </div>
+                        {active && <Check size={14} style={{ color: '#818cf8', flexShrink: 0 }} />}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* Navigation Sections */}
+      <nav className="sidebar-nav">
+        <div>
+          <div className="nav-group-label">Overview</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+            {renderNavLink('/', <Home size={16} />, 'Overview')}
+            {renderNavLink('/setup', <Settings size={16} />, 'Voice Setups')}
+            {renderNavLink('/invite', <Plus size={16} />, 'Invite Bot')}
+          </div>
+        </div>
+
+        <div>
+          <div className="nav-group-label">Permissions & Logic</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+            {renderNavLink('/server-toggles', <ToggleLeft size={16} />, 'Server Toggles')}
+            {renderNavLink('/role-toggles', <Sliders size={16} />, 'Role Toggles')}
+            {renderNavLink('/misc', <Server size={16} />, 'Logging & LFM')}
+            {renderNavLink('/access', <Shield size={16} />, 'Dashboard Access')}
+          </div>
+        </div>
+
+        <div>
+          <div className="nav-group-label">Customization</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+            {renderNavLink('/bot-profile', <Bot size={16} />, 'Bot Profile')}
+            {renderNavLink('/global-profile', <Globe size={16} />, 'Global Profile')}
+            {renderNavLink('/interface', <Palette size={16} />, 'Interface')}
+          </div>
+        </div>
+
+        <div>
+          <div className="nav-group-label">Resources</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+            {renderNavLink('/guide', <BookOpen size={16} />, 'Setup Guide', true)}
+            {renderNavLink('/status', <Activity size={16} />, 'System Status', true)}
+            {renderNavLink('/faq', <HelpCircle size={16} />, 'FAQ', true)}
+          </div>
+        </div>
+      </nav>
+
+      {/* Bottom Ecosystem Card */}
+      <div className="sidebar-footer">
+        <div
+          className="liquid-glass liquid-glass-subtle rounded-xl"
+          style={{ padding: '10px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+        >
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-strong)' }}>SyncInk Suite</div>
+            <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>Voice Engine v2.4</div>
+          </div>
+          <a
+            href="https://discord.gg/rB6gNZaK9u"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="liquid-glass-btn liquid-btn-ghost btn-sm"
+            style={{ padding: '4px 10px', minHeight: 28, fontSize: 11 }}
+          >
+            <span>Support</span>
+            <ExternalLink size={11} />
+          </a>
+        </div>
       </div>
     </aside>
   );

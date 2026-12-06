@@ -1,143 +1,258 @@
-import { useState } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Headphones, RotateCcw, Sparkles, Volume2 } from 'lucide-react';
 import { InfoBanner } from '../components/layout/InfoBanner';
-import { Switch } from '../components/ui/Switch';
 import { UnsavedBar } from '../components/ui/UnsavedBar';
+import { LiquidButton, LiquidGlass } from '../components/liquid/LiquidSurface';
+import { fetchJsonWithRetry } from '../api';
+import { SkeletonCard } from '../components/ui/SkeletonLoader';
 
-interface Props { addToast: (type: 'success'|'error'|'warning'|'info', msg: string) => void; }
+interface Props {
+  addToast: (type: 'success' | 'error' | 'warning' | 'info', msg: string) => void;
+}
 
-const initial = {
-  channelName: "{user}'s Room",
-  channelStatus: '',
-  channelLimit: 0,
-  channelBitrate: 64,
-  channelRegion: 'auto',
-  channelNsfw: false,
-  channelLock: false,
-  channelGhost: false,
-  textChannel: false,
+interface GlobalSettingsState {
+  defaultName: string;
+  defaultLimit: number;
+  defaultBitrate: number;
+}
+
+const DEFAULTS: GlobalSettingsState = {
+  defaultName: "{user}'s Room",
+  defaultLimit: 0,
+  defaultBitrate: 64,
 };
 
-const regions = ['Automatic', 'US East', 'US West', 'Brazil', 'Europe', 'India', 'Singapore', 'Japan'];
-
 export default function GlobalProfile({ addToast }: Props) {
-  const [saved, setSaved] = useState(initial);
-  const [state, setState] = useState(initial);
+  const [saved, setSaved] = useState<GlobalSettingsState>(DEFAULTS);
+  const [state, setState] = useState<GlobalSettingsState>(DEFAULTS);
+  const [stats, setStats] = useState({ managedGuilds: 0, activeRoomsOwned: 0 });
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+
   const hasChanges = JSON.stringify(saved) !== JSON.stringify(state);
 
-  const set = <K extends keyof typeof initial>(key: K, val: typeof initial[K]) =>
-    setState(s => ({ ...s, [key]: val }));
+  useEffect(() => {
+    let mounted = true;
+    fetchJsonWithRetry<{
+      settings?: { defaultName?: string; defaultLimit?: number | null; defaultBitrate?: number | null };
+      overview?: { managedGuilds?: number; activeRoomsOwned?: number };
+    }>('/api/users/me')
+      .then(({ ok, data }) => {
+        if (!mounted || !ok || !data) return;
+        const next: GlobalSettingsState = {
+          defaultName: data.settings?.defaultName || "{user}'s Room",
+          defaultLimit: data.settings?.defaultLimit ?? 0,
+          defaultBitrate: data.settings?.defaultBitrate ?? 64,
+        };
+        setSaved(next);
+        setState(next);
+        setStats({
+          managedGuilds: data.overview?.managedGuilds ?? 0,
+          activeRoomsOwned: data.overview?.activeRoomsOwned ?? 0,
+        });
+      })
+      .finally(() => {
+        if (mounted) setLoading(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const handleSave = async () => {
     setSaving(true);
-    await new Promise(r => setTimeout(r, 700));
-    setSaved({ ...state });
-    setSaving(false);
-    addToast('success', 'Global profile saved!');
+    try {
+      const payload = {
+        defaultName: state.defaultName.trim(),
+        defaultLimit: state.defaultLimit === 0 ? null : state.defaultLimit,
+        defaultBitrate: state.defaultBitrate,
+      };
+      const res = await fetchJsonWithRetry<{
+        success?: boolean;
+        error?: string;
+        settings?: { defaultName?: string; defaultLimit?: number | null; defaultBitrate?: number | null };
+      }>('/api/users/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        throw new Error(res.data?.error || 'Failed to save personal defaults');
+      }
+      const next: GlobalSettingsState = {
+        defaultName: res.data?.settings?.defaultName || state.defaultName,
+        defaultLimit: res.data?.settings?.defaultLimit ?? 0,
+        defaultBitrate: res.data?.settings?.defaultBitrate ?? state.defaultBitrate,
+      };
+      setSaved(next);
+      setState(next);
+      addToast('success', 'Global profile saved across all SyncInk servers!');
+    } catch (err) {
+      addToast('error', err instanceof Error ? err.message : 'Failed to save global profile');
+    } finally {
+      setSaving(false);
+    }
   };
+
+  if (loading) {
+    return (
+      <div className="page-content">
+        <SkeletonCard />
+      </div>
+    );
+  }
 
   return (
     <div className="page-content">
-      <InfoBanner message="If you encounter any issues, please report them on our" />
-      <div className="page-header" style={{ marginTop: 20 }}>
+      <InfoBanner message="Your global defaults follow your Discord account everywhere. Questions? Ask in our" />
+
+      <div className="page-header">
         <div>
-          <div className="page-title">Global Profile</div>
-          <div className="page-subtitle">Default settings applied when you create a temporary voice channel</div>
+          <h1 className="page-title">Global Profile</h1>
+          <p className="page-subtitle">
+            Personal temporary channel preferences applied whenever you join any generator hub
+          </p>
         </div>
-        <button className="btn btn-secondary" onClick={() => setState(initial)}>
-          <RotateCcw size={14} /> Reset to Defaults
-        </button>
+        <LiquidButton tone="glass" className="btn-sm" onClick={() => setState(DEFAULTS)}>
+          <RotateCcw size={13} />
+          <span>Reset Defaults</span>
+        </LiquidButton>
       </div>
 
-      <div className="card">
-        {/* Channel Name */}
-        <div className="section" style={{ paddingTop: 0 }}>
-          <div className="section-label">Channel Name</div>
-          <div className="section-desc" style={{ marginBottom: 10 }}>Upon creating a channel, the bot will automatically set the channel name to this value.</div>
-          <div className="input-with-counter">
-            <input className="input-field" style={{ paddingRight: 50 }} maxLength={32} value={state.channelName}
-              onChange={e => set('channelName', e.target.value)} placeholder="{user}'s Room" />
-            <span className="input-counter">{state.channelName.length}/32</span>
-          </div>
-        </div>
-
-        {/* Channel Status */}
-        <div className="section">
-          <div className="section-label">Channel Status</div>
-          <div className="section-desc" style={{ marginBottom: 10 }}>Upon creating a channel, your channel status will be set to this value.</div>
-          <div className="input-with-counter">
-            <input className="input-field" style={{ paddingRight: 60 }} maxLength={500} value={state.channelStatus}
-              onChange={e => set('channelStatus', e.target.value)} placeholder="Channel Status" />
-            <span className="input-counter">{state.channelStatus.length}/500</span>
-          </div>
-        </div>
-
-        {/* Channel Limit */}
-        <div className="section">
-          <div className="section-label">Channel Limit</div>
-          <div className="section-desc">User limit (0 = unlimited)</div>
-          <div className="slider-wrapper">
-            <div className="slider-value">{state.channelLimit === 0 ? 'Unlimited' : state.channelLimit}</div>
-            <input type="range" min={0} max={99} value={state.channelLimit}
-              onChange={e => set('channelLimit', Number(e.target.value))}
-              style={{ accentColor: 'var(--primary)' }} />
-            <div style={{ display:'flex', justifyContent:'space-between', fontSize:11, color:'var(--text-muted)', marginTop:4 }}>
-              <span>0</span><span>99</span>
+      {/* Live Preview Banner */}
+      <LiquidGlass variant="elevated" accent="cyan" style={{ padding: '20px 22px', marginBottom: 18 }}>
+        <div
+          style={{
+            position: 'relative',
+            zIndex: 4,
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 14,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div
+              className="liquid-glass liquid-glass-subtle rounded-xl"
+              style={{ width: 42, height: 42, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#22d3ee' }}
+            >
+              <Headphones size={20} />
             </div>
-          </div>
-        </div>
-
-        {/* Channel Bitrate */}
-        <div className="section">
-          <div className="section-label">Channel Bitrate</div>
-          <div className="section-desc">Set the bitrate for your channel.</div>
-          <div className="slider-wrapper">
-            <div className="slider-value">{state.channelBitrate} kbps</div>
-            <input type="range" min={8} max={384} value={state.channelBitrate}
-              onChange={e => set('channelBitrate', Number(e.target.value))}
-              style={{ accentColor: 'var(--primary)' }} />
-            <div style={{ display:'flex', justifyContent:'space-between', fontSize:11, color:'var(--text-muted)', marginTop:4 }}>
-              <span>8 kbps</span><span>384 kbps</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Channel Region */}
-        <div className="section">
-          <div className="section-header">
             <div>
-              <div className="section-label">Channel Region</div>
-              <div className="section-desc">Set the RTC region for your channel</div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+                LIVE CHANNEL PREVIEW
+              </div>
+              <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--text-strong)', marginTop: 2 }}>
+                {(state.defaultName || "{user}'s Room").replace('{user}', 'Member')}
+              </div>
             </div>
-            <div className="select-wrapper" style={{ minWidth: 180 }}>
-              <select className="select-input" value={state.channelRegion} onChange={e => set('channelRegion', e.target.value)}>
-                {regions.map(r => <option key={r} value={r.toLowerCase().replace(' ', '-')}>{r}</option>)}
-              </select>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <span className="status-pill status-pill-cyan">
+              Limit: {state.defaultLimit === 0 ? 'Unlimited' : state.defaultLimit}
+            </span>
+            <span className="status-pill status-pill-blue">
+              Bitrate: {state.defaultBitrate} kbps
+            </span>
+            <span className="status-pill">
+              Active Owned: {stats.activeRoomsOwned} · Servers: {stats.managedGuilds}
+            </span>
+          </div>
+        </div>
+      </LiquidGlass>
+
+      <div className="card liquid-glass liquid-glass-surface">
+        {/* Default Name */}
+        <div className="section-block">
+          <div className="section-label">
+            <Sparkles size={15} style={{ color: '#818cf8' }} />
+            <span>Default Channel Name</span>
+          </div>
+          <p className="section-desc" style={{ marginBottom: 12 }}>
+            Automatically overrides your temporary room name when spawned. Supports{' '}
+            <code>{'{user}'}</code>, <code>{'{username}'}</code>, and <code>{'{displayname}'}</code>.
+          </p>
+          <div className="input-with-counter">
+            <input
+              className="input-field"
+              style={{ paddingRight: 64 }}
+              maxLength={80}
+              value={state.defaultName}
+              onChange={(e) => setState((s) => ({ ...s, defaultName: e.target.value }))}
+              placeholder="{user}'s Room"
+            />
+            <span className="input-counter">{state.defaultName.length}/80</span>
+          </div>
+        </div>
+
+        {/* User Limit */}
+        <div className="section-block">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <div>
+              <div className="section-label">Default User Limit</div>
+              <p className="section-desc">Maximum members allowed in rooms you create (0 = unlimited).</p>
+            </div>
+            <span className="status-pill status-pill-blue tabular-nums">
+              {state.defaultLimit === 0 ? 'Unlimited' : `${state.defaultLimit} users`}
+            </span>
+          </div>
+          <div style={{ marginTop: 14 }}>
+            <input
+              type="range"
+              className="range-input"
+              min={0}
+              max={99}
+              value={state.defaultLimit}
+              onChange={(e) => setState((s) => ({ ...s, defaultLimit: Number(e.target.value) }))}
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text-dim)', marginTop: 6 }}>
+              <span>Unlimited (0)</span>
+              <span>25</span>
+              <span>50</span>
+              <span>99 max</span>
             </div>
           </div>
         </div>
 
-        {/* Toggles */}
-        {[
-          { key: 'channelNsfw' as const, label: 'Channel NSFW', desc: 'Automatically mark your channel as NSFW' },
-          { key: 'channelLock' as const, label: 'Channel Lock', desc: 'Automatically lock your channel on creation' },
-          { key: 'channelGhost' as const, label: 'Channel Ghost', desc: 'Automatically hide your channel from the channel list' },
-          { key: 'textChannel' as const, label: 'Text Channel', desc: 'Automatically create a temporary text channel' },
-        ].map((item, i, arr) => (
-          <div key={item.key} className="section" style={{ borderBottom: i===arr.length-1?'none':undefined }}>
-            <div className="section-header">
-              <div>
-                <div className="section-label">{item.label}</div>
-                <div className="section-desc">{item.desc}</div>
+        {/* Audio Bitrate */}
+        <div className="section-block">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <div>
+              <div className="section-label">
+                <Volume2 size={15} style={{ color: '#22d3ee' }} />
+                <span>Default Audio Bitrate</span>
               </div>
-              <Switch checked={state[item.key]} onChange={v => set(item.key, v)} />
+              <p className="section-desc">Preferred voice fidelity in kbps (capped by server boost tier).</p>
+            </div>
+            <span className="status-pill status-pill-cyan tabular-nums">{state.defaultBitrate} kbps</span>
+          </div>
+          <div style={{ marginTop: 14 }}>
+            <input
+              type="range"
+              className="range-input"
+              min={8}
+              max={384}
+              value={state.defaultBitrate}
+              onChange={(e) => setState((s) => ({ ...s, defaultBitrate: Number(e.target.value) }))}
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text-dim)', marginTop: 6 }}>
+              <span>8 kbps</span>
+              <span>64 kbps (Default)</span>
+              <span>128 kbps</span>
+              <span>384 kbps</span>
             </div>
           </div>
-        ))}
+        </div>
       </div>
 
-      <UnsavedBar visible={hasChanges} onSave={handleSave} onReset={() => setState(saved)} saving={saving} />
+      <UnsavedBar
+        show={hasChanges}
+        saving={saving}
+        onSave={handleSave}
+        onReset={() => setState(saved)}
+      />
     </div>
   );
 }

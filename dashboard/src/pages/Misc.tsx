@@ -1,128 +1,165 @@
-import { useState, useEffect } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, Bell, FileText, Hash, RefreshCw, RotateCcw } from 'lucide-react';
 import { InfoBanner } from '../components/layout/InfoBanner';
 import { Switch } from '../components/ui/Switch';
 import { UnsavedBar } from '../components/ui/UnsavedBar';
+import { LiquidButton } from '../components/liquid/LiquidSurface';
 import { fetchJsonWithRetry } from '../api';
-import { AlertTriangle } from 'lucide-react';
+import { SkeletonCard } from '../components/ui/SkeletonLoader';
 
-interface Props { 
+interface Props {
   guildId: string | null;
-  addToast: (type: 'success'|'error'|'warning'|'info', msg: string) => void; 
+  addToast: (type: 'success' | 'error' | 'warning' | 'info', msg: string) => void;
 }
 
-const loggingEvents = [
-  'channelCreated', 'channelDeleted', 'ownershipTransfer', 'userMovement',
-  'commandUsage', 'interfaceUsage', 'permissionChanges', 'channelRenamed',
-  'channelLocked', 'channelUnlocked'
-];
-const loggingLabels: Record<string, string> = {
-  channelCreated: 'Channel Created', channelDeleted: 'Channel Deleted',
-  ownershipTransfer: 'Ownership Transfer', userMovement: 'User Movement',
-  commandUsage: 'Command Usage', interfaceUsage: 'Interface Usage',
-  permissionChanges: 'Permission Changes', channelRenamed: 'Channel Renamed',
-  channelLocked: 'Channel Locked', channelUnlocked: 'Channel Unlocked',
+const LOGGING_EVENTS = [
+  'channelCreated',
+  'channelDeleted',
+  'ownershipTransfer',
+  'userMovement',
+  'commandUsage',
+  'interfaceUsage',
+  'permissionChanges',
+  'channelRenamed',
+  'channelLocked',
+  'channelUnlocked',
+] as const;
+
+const LOGGING_LABELS: Record<string, { label: string; desc: string }> = {
+  channelCreated: { label: 'Channel Created', desc: 'Temp voice room spawned by a member' },
+  channelDeleted: { label: 'Channel Deleted', desc: 'Room cleaned up automatically when empty' },
+  ownershipTransfer: { label: 'Ownership Transfer', desc: 'Admin or system ownership handoffs' },
+  userMovement: { label: 'User Movement', desc: 'Members joining or switching rooms' },
+  commandUsage: { label: 'Command Usage', desc: 'Slash commands invoked for voice rooms' },
+  interfaceUsage: { label: 'Interface Usage', desc: 'Control panel button & menu actions' },
+  permissionChanges: { label: 'Permission Changes', desc: 'Permit, reject, and visibility edits' },
+  channelRenamed: { label: 'Channel Renamed', desc: 'Room title edits saved to Discord' },
+  channelLocked: { label: 'Channel Locked', desc: 'Connect permissions restricted' },
+  channelUnlocked: { label: 'Channel Unlocked', desc: 'Connect permissions reopened' },
 };
 
-const initial = {
+const INITIAL_STATE = {
   loggingChannelId: '',
   lfmChannelId: '',
   lfmMessage: '',
   loggingEnabled: false,
-  loggingEvents: Object.fromEntries(loggingEvents.map(e => [e, true])),
+  loggingEvents: Object.fromEntries(LOGGING_EVENTS.map((e) => [e, true])) as Record<string, boolean>,
 };
 
 export default function Misc({ guildId, addToast }: Props) {
-  const [saved, setSaved] = useState(initial);
-  const [state, setState] = useState(initial);
+  const [saved, setSaved] = useState(INITIAL_STATE);
+  const [state, setState] = useState(INITIAL_STATE);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [textChannels, setTextChannels] = useState<{id: string; name: string; parentId: string | null}[]>([]);
-  const [categories, setCategories] = useState<{id: string; name: string}[]>([]);
-
   const [fetchError, setFetchError] = useState(false);
+  const [textChannels, setTextChannels] = useState<{ id: string; name: string; parentId: string | null }[]>([]);
 
   const hasChanges = JSON.stringify(saved) !== JSON.stringify(state);
 
-  const loadData = () => {
-    if (!guildId) return;
+  const loadData = useCallback(() => {
+    if (!guildId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setFetchError(false);
-    setTextChannels([]);
-    setCategories([]);
 
     Promise.all([
-      fetchJsonWithRetry<{ categories?: { id: string; name: string }[]; text?: { id: string; name: string; parentId: string | null }[] }>(`/api/guilds/${guildId}/channels`, { credentials: 'include' }),
-      fetchJsonWithRetry<{ loggingChannelId?: string | null; lfmChannelId?: string | null; lfmMessage?: string; loggingEvents?: Record<string, boolean> }>(`/api/guilds/${guildId}/logging`, { credentials: 'include' })
-    ]).then(([channelsData, loggingData]) => {
-      if (!channelsData.ok) throw new Error((channelsData.data as any)?.error || 'Failed to load channels');
-      if (!loggingData.ok) throw new Error((loggingData.data as any)?.error || 'Failed to load logging settings');
-
-      setTextChannels(channelsData.data?.text || []);
-      setCategories(channelsData.data?.categories || []);
-      
-      const loadedState = {
-        loggingChannelId: loggingData.data?.loggingChannelId || '',
-        lfmChannelId: loggingData.data?.lfmChannelId || '',
-        lfmMessage: loggingData.data?.lfmMessage || '',
-        loggingEnabled: !!loggingData.data?.loggingChannelId,
-        loggingEvents: { ...initial.loggingEvents, ...(loggingData.data?.loggingEvents || {}) },
-      };
-      
-      setSaved(loadedState);
-      setState(loadedState);
-      setLoading(false);
-    }).catch(() => {
-      setFetchError(true);
-      setLoading(false);
-    });
-  };
+      fetchJsonWithRetry<{ text?: { id: string; name: string; parentId: string | null }[] }>(
+        `/api/guilds/${guildId}/channels`,
+        { credentials: 'include' },
+      ),
+      fetchJsonWithRetry<{
+        loggingChannelId?: string | null;
+        lfmChannelId?: string | null;
+        lfmMessage?: string;
+        loggingEvents?: Record<string, boolean>;
+      }>(`/api/guilds/${guildId}/logging`, { credentials: 'include' }),
+    ])
+      .then(([channelsRes, loggingRes]) => {
+        if (!channelsRes.ok || !loggingRes.ok) throw new Error('Failed to load logging config');
+        setTextChannels(channelsRes.data?.text ?? []);
+        const next = {
+          loggingChannelId: loggingRes.data?.loggingChannelId || '',
+          lfmChannelId: loggingRes.data?.lfmChannelId || '',
+          lfmMessage: loggingRes.data?.lfmMessage || '',
+          loggingEnabled: Boolean(loggingRes.data?.loggingChannelId),
+          loggingEvents: {
+            ...INITIAL_STATE.loggingEvents,
+            ...(loggingRes.data?.loggingEvents || {}),
+          },
+        };
+        setSaved(next);
+        setState(next);
+      })
+      .catch(() => setFetchError(true))
+      .finally(() => setLoading(false));
+  }, [guildId]);
 
   useEffect(() => {
     loadData();
-  }, [guildId, addToast]);
-
-  const setLogEvent = (key: string, val: boolean) => setState(s => ({ ...s, loggingEvents: { ...s.loggingEvents, [key]: val } }));
+  }, [loadData]);
 
   const handleSave = async () => {
     if (!guildId) return;
     setSaving(true);
     try {
-      const res = await fetchJsonWithRetry<{ success?: boolean; error?: string }>(`/api/guilds/${guildId}/logging`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          loggingChannelId: state.loggingEnabled ? state.loggingChannelId : '',
-          lfmChannelId: state.lfmChannelId,
-          lfmMessage: state.lfmMessage,
-          loggingEvents: state.loggingEnabled ? state.loggingEvents : {},
-        }),
-      });
-      if (!res.ok) throw new Error((res.data as any)?.error || 'Failed to save settings');
-      setSaved({ ...state, loggingChannelId: state.loggingEnabled ? state.loggingChannelId : '' });
-      addToast('success', 'Settings saved successfully!');
-    } catch (error) {
-      addToast('error', error instanceof Error ? error.message : 'Failed to save settings.');
+      const res = await fetchJsonWithRetry<{ success?: boolean; error?: string }>(
+        `/api/guilds/${guildId}/logging`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            loggingChannelId: state.loggingEnabled ? state.loggingChannelId : '',
+            lfmChannelId: state.lfmChannelId,
+            lfmMessage: state.lfmMessage,
+            loggingEvents: state.loggingEnabled ? state.loggingEvents : {},
+          }),
+        },
+      );
+      if (!res.ok) throw new Error(res.data?.error || 'Failed to save configuration');
+      setSaved({ ...state });
+      addToast('success', 'Logging & LFM settings saved!');
+    } catch (err) {
+      addToast('error', err instanceof Error ? err.message : 'Failed to save settings');
     } finally {
       setSaving(false);
     }
   };
 
+  if (!guildId) {
+    return (
+      <div className="page-content">
+        <div className="card liquid-glass liquid-glass-surface" style={{ textAlign: 'center', padding: 48 }}>
+          <Hash size={40} style={{ color: 'var(--text-dim)', marginBottom: 12 }} />
+          <div style={{ fontSize: 16, fontWeight: 600 }}>Select a server from the sidebar</div>
+        </div>
+      </div>
+    );
+  }
+
   if (loading) {
-    return <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)' }}>Loading settings...</div>;
+    return (
+      <div className="page-content">
+        <SkeletonCard />
+      </div>
+    );
   }
 
   if (fetchError) {
     return (
       <div className="page-content">
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: 200, gap: 16, background: 'var(--bg-card)', borderRadius: 14, border: '1px solid var(--border)', textAlign: 'center', marginTop: 40 }}>
-          <div style={{ color: 'var(--error)' }}><AlertTriangle size={32} /></div>
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 16, color: 'var(--text-primary)' }}>Failed to load settings</div>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>Please try refreshing or check your connection.</div>
-          </div>
-          <button className="btn btn-secondary btn-sm" onClick={loadData}>Retry</button>
+        <div className="card liquid-glass liquid-glass-surface" style={{ textAlign: 'center', padding: 40 }}>
+          <AlertTriangle size={34} style={{ color: '#f87171', marginBottom: 10 }} />
+          <div style={{ fontSize: 16, fontWeight: 600 }}>Unable to load Logging &amp; LFM settings</div>
+          <p className="section-desc" style={{ marginBottom: 16 }}>
+            Ensure the bot has access to channels in this server.
+          </p>
+          <LiquidButton tone="primary" className="btn-sm" onClick={loadData}>
+            <RefreshCw size={13} />
+            <span>Retry</span>
+          </LiquidButton>
         </div>
       </div>
     );
@@ -130,115 +167,160 @@ export default function Misc({ guildId, addToast }: Props) {
 
   return (
     <div className="page-content">
-      <InfoBanner message="If you encounter any issues, please report them on our" />
-      <div className="page-header" style={{ marginTop: 20 }}>
+      <InfoBanner message="Want audit trails routed cleanly or need help testing LFM? Ask in our" />
+
+      <div className="page-header">
         <div>
-          <div className="page-title">Miscellaneous Settings</div>
-          <div className="page-subtitle">Configure logging, LFM, and other miscellaneous features for this server</div>
+          <h1 className="page-title">Logging &amp; LFM Announcements</h1>
+          <p className="page-subtitle">
+            Monitor voice channel activity and configure Looking For Members invitations
+          </p>
         </div>
-        <button className="btn btn-secondary" onClick={() => setState(saved)}>
-          <RotateCcw size={14} /> Reset to Defaults
-        </button>
+        <LiquidButton tone="glass" className="btn-sm" onClick={() => setState(INITIAL_STATE)}>
+          <RotateCcw size={13} />
+          <span>Reset Form</span>
+        </LiquidButton>
       </div>
 
-      <div className="card">
-        <div className="section" style={{ borderBottom: 'none' }}>
-          <div className="section-header">
-            <div>
-              <div className="section-label">Log Channel</div>
-              <div className="section-desc">The channel where all audit logs are sent</div>
-            </div>
-            <div className="select-wrapper" style={{ minWidth: 220 }}>
-              <select 
-                className="select-input" 
-                value={state.loggingChannelId} 
-                onChange={e => setState(s => ({ ...s, loggingChannelId: e.target.value }))}
-                disabled={!state.loggingEnabled}
-              >
-                <option value="">No Log Channel Selected</option>
-                {categories.map(cat => {
-                  const children = textChannels.filter(c => c.parentId === cat.id);
-                  if (children.length === 0) return null;
-                  return (
-                    <optgroup key={cat.id} label={cat.name}>
-                      {children.map(c => <option key={c.id} value={c.id}># {c.name}</option>)}
-                    </optgroup>
-                  );
-                })}
-                {textChannels.filter(c => !c.parentId).length > 0 && (
-                  <optgroup label="No Category">
-                    {textChannels.filter(c => !c.parentId).map(c => (
-                      <option key={c.id} value={c.id}># {c.name}</option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
-            </div>
-          </div>
-        </div>
-        
-        <div className="section" style={{ borderBottom: 'none' }}>
-          <div className="section-header">
-            <div>
-              <div className="section-label">LFM Channel Setup</div>
-              <div className="section-desc">The channel where Looking For Members (LFM) messages will be posted</div>
-            </div>
-            <div className="select-wrapper" style={{ minWidth: 220 }}>
-              <select 
-                className="select-input" 
-                value={state.lfmChannelId} 
-                onChange={e => setState(s => ({ ...s, lfmChannelId: e.target.value }))}
-              >
-                <option value="">No LFM Channel Selected</option>
-                {categories.map(cat => {
-                  const children = textChannels.filter(c => c.parentId === cat.id);
-                  if (children.length === 0) return null;
-                  return (
-                    <optgroup key={cat.id} label={cat.name}>
-                      {children.map(c => <option key={c.id} value={c.id}># {c.name}</option>)}
-                    </optgroup>
-                  );
-                })}
-              </select>
-            </div>
-          </div>
-          
-          <div className="section-header" style={{ marginTop: 24 }}>
-            <div style={{ width: '100%' }}>
-              <div className="section-label">LFM Custom Text</div>
-              <div className="section-desc" style={{ marginBottom: 12 }}>Customize the text message sent in the LFM channel. Leave blank to use the default text. Use {'{roomName}'} and {'{ownerName}'} as placeholders.</div>
-              <input
-                className="select-input"
-                style={{ width: '100%', background: 'var(--bg-input)' }}
-                placeholder="e.g., 📢 {ownerName} is looking for more members in {roomName}!"
-                value={state.lfmMessage}
-                onChange={e => setState(s => ({ ...s, lfmMessage: e.target.value }))}
-                maxLength={200}
-              />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="card" style={{ marginTop: 20 }}>
-        <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:16, paddingBottom:14, borderBottom:'1px solid var(--border)' }}>
+      {/* Audit Logging Card */}
+      <div className="card liquid-glass liquid-glass-surface" style={{ marginBottom: 18 }}>
+        <div
+          className="section-block"
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14 }}
+        >
           <div>
-            <div style={{ fontWeight:700, fontSize:15, color:'var(--text-primary)' }}>Logging System</div>
-            <div style={{ fontSize:13, color:'var(--text-muted)' }}>Enable or disable the entire logging system</div>
-          </div>
-          <Switch checked={state.loggingEnabled} onChange={v => setState(s => ({...s, loggingEnabled: v}))} />
-        </div>
-        <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fill, minmax(200px, 1fr))', gap:12, opacity: state.loggingEnabled ? 1 : 0.4, pointerEvents: state.loggingEnabled ? 'all' : 'none' }}>
-          {loggingEvents.map(e => (
-            <div key={e} style={{ display:'flex', alignItems:'center', justifyContent:'space-between', padding:'8px 12px', background:'var(--bg-input)', borderRadius:'var(--radius-sm)' }}>
-              <span style={{ fontSize:13, color:'var(--text-secondary)' }}>{loggingLabels[e]}</span>
-              <Switch checked={state.loggingEvents[e as keyof typeof state.loggingEvents] as boolean} onChange={v => setLogEvent(e, v)} />
+            <div className="section-label">
+              <FileText size={16} style={{ color: '#818cf8' }} />
+              <span>Voice Event Logging</span>
             </div>
-          ))}
+            <p className="section-desc">Stream room lifecycle and moderation logs into a staff text channel.</p>
+          </div>
+          <Switch
+            checked={state.loggingEnabled}
+            onChange={(v) => setState((s) => ({ ...s, loggingEnabled: v }))}
+            label="Enable audit logging"
+          />
+        </div>
+
+        {state.loggingEnabled && (
+          <>
+            <div className="section-block">
+              <label className="field-label" htmlFor="logging-channel-select">
+                Destination Log Channel
+              </label>
+              <select
+                id="logging-channel-select"
+                className="select-field"
+                value={state.loggingChannelId}
+                onChange={(e) => setState((s) => ({ ...s, loggingChannelId: e.target.value }))}
+              >
+                <option value="">Select a text channel...</option>
+                {textChannels.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    # {ch.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="section-block">
+              <div className="section-label" style={{ marginBottom: 12 }}>Tracked Events</div>
+              <div className="grid-2">
+                {LOGGING_EVENTS.map((evKey) => {
+                  const meta = LOGGING_LABELS[evKey];
+                  return (
+                    <div
+                      key={evKey}
+                      className="liquid-glass liquid-glass-subtle rounded-xl"
+                      style={{
+                        padding: '12px 14px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-strong)' }}>
+                          {meta.label}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{meta.desc}</div>
+                      </div>
+                      <Switch
+                        checked={Boolean(state.loggingEvents[evKey])}
+                        onChange={(val) =>
+                          setState((s) => ({
+                            ...s,
+                            loggingEvents: { ...s.loggingEvents, [evKey]: val },
+                          }))
+                        }
+                        label={meta.label}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* LFM Configuration Card */}
+      <div className="card liquid-glass liquid-glass-surface">
+        <div className="section-label" style={{ marginBottom: 4 }}>
+          <Bell size={16} style={{ color: '#22d3ee' }} />
+          <span>Looking For Members (LFM)</span>
+        </div>
+        <p className="section-desc" style={{ marginBottom: 16 }}>
+          Allow room owners to broadcast an invite card inside a designated community LFM channel.
+        </p>
+
+        <div className="grid-2">
+          <div>
+            <label className="field-label" htmlFor="lfm-channel-select">
+              LFM Target Channel
+            </label>
+            <select
+              id="lfm-channel-select"
+              className="select-field"
+              value={state.lfmChannelId}
+              onChange={(e) => setState((s) => ({ ...s, lfmChannelId: e.target.value }))}
+            >
+              <option value="">Disabled (No LFM Channel)</option>
+              {textChannels.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  # {ch.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="field-label" htmlFor="lfm-msg-input">
+              Custom Announcement Format
+            </label>
+            <div className="input-with-counter">
+              <input
+                id="lfm-msg-input"
+                className="input-field"
+                style={{ paddingRight: 58 }}
+                maxLength={250}
+                value={state.lfmMessage}
+                onChange={(e) => setState((s) => ({ ...s, lfmMessage: e.target.value }))}
+                placeholder="{user} is looking for teammates in {channel}!"
+              />
+              <span className="input-counter">{state.lfmMessage.length}/250</span>
+            </div>
+          </div>
         </div>
       </div>
 
-      <UnsavedBar visible={hasChanges} onSave={handleSave} onReset={() => setState(saved)} saving={saving} />
+      <UnsavedBar
+        show={hasChanges}
+        saving={saving}
+        onSave={handleSave}
+        onReset={() => setState(saved)}
+      />
     </div>
   );
 }

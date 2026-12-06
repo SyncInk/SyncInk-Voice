@@ -1,210 +1,220 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { Moon, RotateCcw, Sparkles, Sun, Zap } from 'lucide-react';
 import { InfoBanner } from '../components/layout/InfoBanner';
 import { Switch } from '../components/ui/Switch';
 import { UnsavedBar } from '../components/ui/UnsavedBar';
+import { LiquidButton, LiquidGlass } from '../components/liquid/LiquidSurface';
+import { useLiquid } from '../components/liquid/LiquidProvider';
 
-interface Props { addToast: (type: 'success'|'error'|'warning'|'info', msg: string) => void; }
-
-type Theme = 'dark' | 'purple' | 'light';
-type Sidebar = 'expanded' | 'collapsed';
-
-interface Prefs {
-  theme: Theme;
-  animations: boolean;
-  compact: boolean;
-  sidebar: Sidebar;
-  toastSuccess: boolean;
-  toastError: boolean;
-  toastWarning: boolean;
+interface Props {
+  addToast: (type: 'success' | 'error' | 'warning' | 'info', msg: string) => void;
 }
 
-const STORAGE_KEY = 'syncink_prefs';
+const PREFS_KEY = 'syncink_prefs';
 
-const loadPrefs = (): Prefs => {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return { ...defaultPrefs, ...JSON.parse(raw) };
-  } catch { /* ignore */ }
-  return defaultPrefs;
-};
+export interface Prefs {
+  theme: 'dark' | 'purple' | 'light';
+  animations: boolean;
+  compact: boolean;
+  toasts: boolean;
+  autoRefresh: boolean;
+}
 
-const defaultPrefs: Prefs = {
+export const defaultPrefs: Prefs = {
   theme: 'dark',
   animations: true,
   compact: false,
-  sidebar: 'expanded',
-  toastSuccess: true,
-  toastError: true,
-  toastWarning: true,
+  toasts: true,
+  autoRefresh: false,
 };
 
-// Apply preferences to the document root
-export const applyPrefs = (prefs: Prefs) => {
-  const root = document.documentElement;
-
-  // Theme
-  root.setAttribute('data-theme', prefs.theme);
-
-  // Animations
-  if (prefs.animations) {
-    root.style.removeProperty('--transition-speed');
-    root.classList.remove('no-animations');
-  } else {
-    root.classList.add('no-animations');
+export function loadPrefs(): Prefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    return raw ? { ...defaultPrefs, ...JSON.parse(raw) } : defaultPrefs;
+  } catch {
+    return defaultPrefs;
   }
+}
 
-  // Compact mode
-  if (prefs.compact) {
-    root.classList.add('compact');
-  } else {
-    root.classList.remove('compact');
-  }
-};
+export function applyPrefs(p: Prefs) {
+  const r = document.documentElement;
+  r.dataset.theme = p.theme;
+  r.dataset.animations = p.animations ? 'on' : 'off';
+  r.dataset.compact = p.compact ? 'true' : 'false';
+}
+
+const THEMES = [
+  {
+    id: 'dark' as const,
+    name: 'Obsidian Glass',
+    desc: 'Official syncink.site pitch-obsidian 64px optical grid.',
+    icon: Sparkles,
+    swatch: '#050609',
+  },
+  {
+    id: 'purple' as const,
+    name: 'Void Violet',
+    desc: 'Deep amethyst-tinted obsidian surface for night sessions.',
+    icon: Moon,
+    swatch: '#130c28',
+  },
+  {
+    id: 'light' as const,
+    name: 'Daylight Frost',
+    desc: 'High-clarity light frost mode for bright environments.',
+    icon: Sun,
+    swatch: '#eef2f8',
+  },
+];
 
 export default function Interface({ addToast }: Props) {
   const [saved, setSaved] = useState<Prefs>(loadPrefs);
-  const [state, setState] = useState<Prefs>(loadPrefs);
-  const [saving, setSaving] = useState(false);
-  const hasChanges = JSON.stringify(saved) !== JSON.stringify(state);
+  const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
+  const { webglActive } = useLiquid();
 
-  // Apply current theme preview live as user changes toggles
-  useEffect(() => {
-    applyPrefs(state);
-  }, [state.theme, state.animations, state.compact]);
+  const hasChanges = JSON.stringify(saved) !== JSON.stringify(prefs);
 
-  const set = <K extends keyof Prefs>(key: K, val: Prefs[K]) =>
-    setState(s => ({ ...s, [key]: val }));
+  const update = <K extends keyof Prefs>(key: K, val: Prefs[K]) => {
+    const next = { ...prefs, [key]: val };
+    setPrefs(next);
+    applyPrefs(next);
+  };
 
-  const handleSave = async () => {
-    setSaving(true);
-    await new Promise(r => setTimeout(r, 400));
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    applyPrefs(state);
-    setSaved({ ...state });
-    setSaving(false);
+  const handleSave = () => {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    applyPrefs(prefs);
+    setSaved({ ...prefs });
     addToast('success', 'Interface preferences saved!');
   };
 
   const handleReset = () => {
-    setState(saved);
+    setPrefs(saved);
     applyPrefs(saved);
   };
 
-  const BtnGroup = ({
-    value,
-    options,
-    onChange,
-  }: {
-    value: string;
-    options: { label: string; val: string }[];
-    onChange: (v: string) => void;
-  }) => (
-    <div style={{ display: 'flex', gap: 4 }}>
-      {options.map(o => (
-        <button
-          key={o.val}
-          className={`btn btn-sm ${value === o.val ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => onChange(o.val)}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-
   return (
     <div className="page-content">
-      <InfoBanner message="If you encounter any issues, please" />
-      <div className="page-header" style={{ marginTop: 20 }}>
+      <InfoBanner message="Want to report a visual quirk or suggest a theme? Visit our" />
+
+      <div className="page-header">
         <div>
-          <div className="page-title">Interface</div>
-          <div className="page-subtitle">Customize your dashboard experience — changes apply instantly</div>
+          <h1 className="page-title">Interface &amp; Liquid Glass</h1>
+          <p className="page-subtitle">
+            Customize optical surface density, color grading, and tactile motion physics
+          </p>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span className={`status-pill ${webglActive ? 'status-pill-emerald' : 'status-pill-amber'}`}>
+            <span className={`status-dot ${webglActive ? 'status-dot-live' : ''}`} />
+            <span>{webglActive ? 'WebGL2 Optical Active' : 'CSS Glass Fallback'}</span>
+          </span>
+          <LiquidButton
+            tone="glass"
+            className="btn-sm"
+            onClick={() => {
+              setPrefs(defaultPrefs);
+              applyPrefs(defaultPrefs);
+            }}
+          >
+            <RotateCcw size={13} />
+            <span>Reset</span>
+          </LiquidButton>
         </div>
       </div>
 
-      <div className="card">
-        <div className="section" style={{ paddingTop: 0 }}>
-          <div className="section-header">
-            <div>
-              <div className="section-label">Dashboard Theme</div>
-              <div className="section-desc">Choose your preferred color theme</div>
-            </div>
-            <BtnGroup
-              value={state.theme}
-              options={[
-                { label: 'Dark', val: 'dark' },
-                { label: 'SyncInk Purple', val: 'purple' },
-                { label: 'Light', val: 'light' },
-              ]}
-              onChange={v => set('theme', v as Theme)}
-            />
-          </div>
-        </div>
+      {/* Theme Picker */}
+      <div className="card liquid-glass liquid-glass-surface" style={{ marginBottom: 18 }}>
+        <div className="section-label" style={{ marginBottom: 4 }}>Visual Surface Mode</div>
+        <p className="section-desc" style={{ marginBottom: 16 }}>
+          Obsidian Glass mirrors the main syncink.site workspace with WebGL2 chromatic bevel refraction.
+        </p>
 
-        <div className="section">
-          <div className="section-header">
-            <div>
-              <div className="section-label">Dashboard Animations</div>
-              <div className="section-desc">Enable smooth transitions and micro-animations</div>
-            </div>
-            <Switch checked={state.animations} onChange={v => set('animations', v)} />
-          </div>
-        </div>
-
-        <div className="section">
-          <div className="section-header">
-            <div>
-              <div className="section-label">Compact Mode</div>
-              <div className="section-desc">Reduce spacing and padding for a denser layout</div>
-            </div>
-            <Switch checked={state.compact} onChange={v => set('compact', v)} />
-          </div>
-        </div>
-
-        <div className="section">
-          <div className="section-header">
-            <div>
-              <div className="section-label">Sidebar Behavior</div>
-              <div className="section-desc">Default sidebar state when loading the dashboard</div>
-            </div>
-            <BtnGroup
-              value={state.sidebar}
-              options={[
-                { label: 'Expanded', val: 'expanded' },
-                { label: 'Collapsed', val: 'collapsed' },
-              ]}
-              onChange={v => set('sidebar', v as Sidebar)}
-            />
-          </div>
-        </div>
-
-        <div className="section" style={{ paddingBottom: 0, borderBottom: 'none' }}>
-          <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-primary)', marginBottom: 14 }}>
-            Notification Settings
-          </div>
-          {[
-            { key: 'toastSuccess' as const, label: 'Success Toasts', desc: 'Show green toasts on successful operations' },
-            { key: 'toastError' as const, label: 'Error Toasts', desc: 'Show red toasts on failed operations' },
-            { key: 'toastWarning' as const, label: 'Warning Toasts', desc: 'Show yellow toasts for warnings' },
-          ].map((item, i, arr) => (
-            <div
-              key={item.key}
-              className="section"
-              style={{ borderBottom: i === arr.length - 1 ? 'none' : undefined, paddingTop: i === 0 ? 0 : undefined }}
-            >
-              <div className="section-header">
-                <div>
-                  <div className="section-label">{item.label}</div>
-                  <div className="section-desc">{item.desc}</div>
+        <div className="grid-3">
+          {THEMES.map((t) => {
+            const Icon = t.icon;
+            const active = prefs.theme === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => update('theme', t.id)}
+                className="motion-btn-smooth rounded-2xl"
+                style={{
+                  textAlign: 'left',
+                  padding: 16,
+                  background: active
+                    ? 'linear-gradient(155deg, rgba(88, 101, 242, 0.22), rgba(255, 255, 255, 0.05))'
+                    : 'rgba(255, 255, 255, 0.025)',
+                  border: active
+                    ? '1px solid rgba(165, 180, 252, 0.45)'
+                    : '1px solid rgba(255, 255, 255, 0.1)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                  <div
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: 9999,
+                      background: t.swatch,
+                      border: '1px solid rgba(255, 255, 255, 0.28)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Icon size={13} style={{ color: t.id === 'light' ? '#0f172a' : '#e2e8f0' }} />
+                  </div>
+                  {active && <span className="status-pill status-pill-blue">Active</span>}
                 </div>
-                <Switch checked={state[item.key]} onChange={v => set(item.key, v)} />
-              </div>
-            </div>
-          ))}
+                <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-strong)' }}>{t.name}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4, lineHeight: 1.45 }}>
+                  {t.desc}
+                </div>
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      <UnsavedBar visible={hasChanges} onSave={handleSave} onReset={handleReset} saving={saving} />
+      {/* Motion & Density */}
+      <LiquidGlass variant="surface" accent="purple" className="card">
+        <div className="section-block" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+          <div>
+            <div className="section-label">
+              <Zap size={15} style={{ color: '#22d3ee' }} />
+              <span>Liquid Motion &amp; Ripples</span>
+            </div>
+            <p className="section-desc">
+              Enables spring micro-interactions, tap ripples, and GPU optical bevel lighting.
+            </p>
+          </div>
+          <Switch checked={prefs.animations} onChange={(v) => update('animations', v)} label="Liquid motion" />
+        </div>
+
+        <div className="section-block" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+          <div>
+            <div className="section-label">Compact Control Density</div>
+            <p className="section-desc">Tightens card padding for dense multi-setup workflows.</p>
+          </div>
+          <Switch checked={prefs.compact} onChange={(v) => update('compact', v)} label="Compact mode" />
+        </div>
+
+        <div className="section-block" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+          <div>
+            <div className="section-label">Action Toast Feedback</div>
+            <p className="section-desc">Show glass confirmation banners when saving or updating rooms.</p>
+          </div>
+          <Switch checked={prefs.toasts} onChange={(v) => update('toasts', v)} label="Toast notifications" />
+        </div>
+      </LiquidGlass>
+
+      <UnsavedBar
+        show={hasChanges}
+        onSave={handleSave}
+        onReset={handleReset}
+      />
     </div>
   );
 }
