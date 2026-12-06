@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, Mail } from 'lucide-react';
 import { LOGO_URL } from '../../api';
+import { useHealthMonitor } from '../../hooks/useHealthMonitor';
 
 const DOC_LINKS = [
   { label: 'Setup Guide', to: '/guide' },
@@ -45,6 +46,23 @@ const SUITE_ITEMS = [
 
 export function PublicFooter() {
   const year = new Date().getFullYear();
+  const health = useHealthMonitor(30000);
+
+  const footerStatusClass =
+    health.overall === 'outage'
+      ? 'status-pill-danger'
+      : health.overall === 'degraded' || health.overall === 'checking'
+        ? 'status-pill-amber'
+        : 'status-pill-emerald';
+
+  const footerStatusText =
+    health.overall === 'outage'
+      ? health.headline
+      : health.overall === 'degraded'
+        ? 'Degraded performance'
+        : health.overall === 'checking'
+          ? 'Checking telemetry...'
+          : 'All systems operational';
 
   return (
     <footer className="public-footer liquid-glass liquid-glass-surface">
@@ -68,9 +86,9 @@ export function PublicFooter() {
             </p>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              <Link to="/status" className="status-pill status-pill-emerald">
-                <span className="status-dot status-dot-live" />
-                <span>All systems operational</span>
+              <Link to="/status" className={`status-pill ${footerStatusClass}`}>
+                <span className={`status-dot ${health.overall === 'operational' ? 'status-dot-live' : ''}`} />
+                <span>{footerStatusText}</span>
               </Link>
 
               <a

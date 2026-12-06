@@ -25,7 +25,7 @@ export function useLiquid() {
 }
 
 const AUTO_GLASS_SELECTOR =
-  '.liquid-glass, .liquid-glass-btn, .liquid-glass-input, .glass-panel, .glass-card, .card, .btn, .setup-card, .tier-card, .stat-card, .doc-card, .doc-cta, .status-service-card, .status-banner';
+  '.liquid-glass, .liquid-glass-btn, .liquid-glass-input, .glass-panel, .glass-card, .card, .btn, .setup-card, .tier-card, .doc-card, .doc-cta, .status-service-card, .status-banner, .info-banner';
 
 const MAX_BOXES = 28;
 
@@ -40,7 +40,7 @@ function paintStaticGridTexture(canvas: HTMLCanvasElement, vw: number, vh: numbe
   ctx.fillRect(0, 0, vw, vh);
 
   const cell = 64;
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.036)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
   for (let x = 0; x <= vw; x += cell) {
     ctx.fillRect(x, 0, 1, vh);
   }
@@ -63,6 +63,7 @@ precision highp int;
 uniform sampler2D uTex;
 uniform vec2  uRes;
 uniform float uDpr;
+uniform vec4  uScroll; // x = scrollX px, y = scrollY px, z = scrollVy norm (-1..1), w = scrollVx norm
 uniform int   uBoxCount;
 uniform vec4  uBoxes[${MAX_BOXES}];
 uniform vec4  uMeta[${MAX_BOXES}];
@@ -117,11 +118,21 @@ vec2 rippleOffset(vec2 p, out float rippleCrest) {
 }
 
 vec3 sampleGridAt(vec2 topLeftPx) {
-  vec2 uv = vec2(
+  float tile = 64.0 * uDpr;
+  vec2 scrolled = vec2(
+    mod(topLeftPx.x + uScroll.x * uDpr, tile),
+    mod(topLeftPx.y + uScroll.y * uDpr, tile)
+  );
+  vec2 baseUv = vec2(
     clamp(topLeftPx.x / max(uRes.x, 1.0), 0.0, 1.0),
     clamp(1.0 - topLeftPx.y / max(uRes.y, 1.0), 0.0, 1.0)
   );
-  return texture(uTex, uv).rgb;
+  vec3 texCol = texture(uTex, baseUv).rgb;
+  // Crisp sub-pixel optical lattice moving smoothly inside lens bevels during scroll
+  float gx = smoothstep(1.35 * uDpr, 0.0, min(scrolled.x, tile - scrolled.x));
+  float gy = smoothstep(1.35 * uDpr, 0.0, min(scrolled.y, tile - scrolled.y));
+  float gridLine = max(gx, gy) * 0.065;
+  return max(texCol, vec3(0.02, 0.024, 0.036) + vec3(gridLine));
 }
 
 void evalOpticalFieldForPass(
@@ -189,13 +200,13 @@ float evalGlassHeightForPass(vec2 p, float targetNest, float rippleCrest) {
   evalOpticalFieldForPass(p, targetNest, f, minH, unusedL, unusedHg, unusedBg);
 
   float depth = max(0.0, -f) / uDpr;
-  float bevelW = 15.0;
+  float bevelW = 16.0;
   float edgeT = clamp(depth / bevelW, 0.0, 1.0);
   float curve = sqrt(max(0.0, 1.0 - (1.0 - edgeT) * (1.0 - edgeT)));
-  float height = curve * 11.5;
+  float height = curve * 12.0;
 
   float inside = smoothstep(1.5, -2.0, f / uDpr);
-  return height + rippleCrest * 3.8 * inside;
+  return height + rippleCrest * 4.0 * inside;
 }
 
 vec4 shadeGlassPass(
@@ -227,11 +238,12 @@ vec4 shadeGlassPass(
 
     float dhdx = (hR - hL) / max(0.001, 2.0 * (eps / uDpr));
     float dhdy = (hD - hU) / max(0.001, 2.0 * (eps / uDpr));
-    vec3 N = normalize(vec3(-dhdx * 0.72, -dhdy * 0.72, 1.0));
+    float scrollShear = clamp(uScroll.z * 0.16, -0.26, 0.26);
+    vec3 N = normalize(vec3(-dhdx * 0.72, (-dhdy + scrollShear * (1.0 - smoothstep(0.0, 15.0, max(0.0, -field) / uDpr))) * 0.72, 1.0));
     vec3 V = vec3(0.0, 0.0, 1.0);
 
-    vec2 refrVec = N.xy * (19.0 * uDpr);
-    float ca = 0.14;
+    vec2 refrVec = N.xy * ((20.0 + abs(uScroll.z) * 7.0) * uDpr);
+    float ca = 0.18 + hoverGlow * 0.06;
     vec2 uvG = p + roff + refrVec;
     vec2 uvR = p + roff + refrVec * (1.0 - ca);
     vec2 uvB = p + roff + refrVec * (1.0 + ca);
@@ -242,27 +254,31 @@ vec4 shadeGlassPass(
       sampleGridAt(uvB).b
     );
 
-    refracted = mix(refracted, underBg * 1.04 + vec3(0.008), targetNest * 0.35);
+    refracted = mix(refracted, underBg * 1.04 + vec3(0.01), targetNest * 0.35);
 
     float depth = max(0.0, -field) / uDpr;
-    float rimMask = 1.0 - smoothstep(0.0, 14.0, depth);
+    float rimMask = 1.0 - smoothstep(0.0, 15.0, depth);
     float bevelCurve = clamp(length(N.xy) * 2.2, 0.0, 1.0);
 
     vec2 rimDir = normalize(N.xy + vec2(1e-4));
-    vec2 ptrDir = normalize(vec2(-0.32 + lightShift.x * 0.65, -0.52 + lightShift.y * 0.55) + vec2(1e-4));
+    vec2 ptrDir = normalize(vec2(-0.32 + lightShift.x * 0.75, -0.52 + lightShift.y * 0.65) + vec2(1e-4));
     float dirRimMatch = max(0.0, dot(rimDir, -ptrDir));
-    float rimArc = pow(dirRimMatch, 5.0) * bevelCurve;
+    float rimArc = pow(dirRimMatch, 4.2) * bevelCurve;
 
     float cosTheta = clamp(dot(N, V), 0.0, 1.0);
-    float fresnel = pow(1.0 - cosTheta, 3.6) * rimMask;
+    float fresnel = pow(1.0 - cosTheta, 3.3) * rimMask;
 
-    glassCol = refracted;
-    glassCol += vec3(0.90, 0.95, 1.0) * (0.012 + hoverGlow * 0.010);
-    glassCol += vec3(0.84, 0.92, 1.0) * fresnel * (0.24 + hoverGlow * 0.10);
-    glassCol += vec3(0.96, 0.98, 1.0) * rimArc * (0.22 + hoverGlow * 0.16);
-    glassCol += vec3(0.82, 0.91, 1.0) * smoothstep(1.6 * uDpr, 0.0, abs(field)) * (0.14 + (0.12 + 0.10 * hoverGlow) * pow(dirRimMatch, 3.0));
-    glassCol += vec3(0.82, 0.92, 1.0) * bridgeGlow * 0.08 * rimMask;
-    glassCol += vec3(0.75, 0.88, 1.0) * max(0.0, rippleCrest) * 0.08;
+    // Subtle passing-by caustic sweep inside the curved upper glass face
+    float sweepCoord = dot(lightShift, vec2(0.7, 0.7));
+    float passCaustic = exp(-sweepCoord * sweepCoord * 1.4) * hoverGlow * 0.04;
+
+    glassCol = mix(vec3(0.025, 0.030, 0.044), refracted, 0.78);
+    glassCol += vec3(0.86, 0.93, 1.0) * (0.014 + hoverGlow * 0.018 + passCaustic);
+    glassCol += vec3(0.82, 0.92, 1.0) * fresnel * (0.26 + hoverGlow * 0.14);
+    glassCol += vec3(0.96, 0.98, 1.0) * rimArc * (0.22 + hoverGlow * 0.22);
+    glassCol += vec3(0.82, 0.92, 1.0) * smoothstep(1.6 * uDpr, 0.0, abs(field)) * (0.16 + (0.14 + 0.14 * hoverGlow) * pow(dirRimMatch, 2.8));
+    glassCol += vec3(0.76, 0.89, 1.0) * bridgeGlow * 0.09 * rimMask;
+    glassCol += vec3(0.75, 0.88, 1.0) * max(0.0, rippleCrest) * 0.09;
   }
 
   float alpha = max(inside, shadowBand);
@@ -460,6 +476,7 @@ function LiquidOpticalCanvas({
     const uTex = isWebGL2 ? loc('uTex') : loc('u_tex');
     const uRes = isWebGL2 ? loc('uRes') : loc('u_res');
     const uDpr = isWebGL2 ? loc('uDpr') : loc('u_dpr');
+    const uScroll = isWebGL2 ? loc('uScroll') : null;
     const uBoxCount = isWebGL2 ? loc('uBoxCount') : loc('u_boxCount');
     const uBoxes = isWebGL2 ? loc('uBoxes[0]') : loc('u_boxes[0]');
     const uMeta = isWebGL2 ? loc('uMeta[0]') : loc('u_meta[0]');
@@ -514,6 +531,7 @@ function LiquidOpticalCanvas({
       const vh = Math.max(1, crect.height || window.innerHeight);
       const sx = width / vw;
       const sy = height / vh;
+      const scr = liquidEngine.getScrollSnapshot();
 
       const bodies: LiquidBodyRuntime[] = liquidEngine.getVisiblePageBodies(
         MAX_BOXES,
@@ -573,6 +591,15 @@ function LiquidOpticalCanvas({
       if (bodies.length > 0 || rCount > 0) {
         if (uRes) gl.uniform2f(uRes, width, height);
         if (uDpr) gl.uniform1f(uDpr, dpr);
+        if (uScroll) {
+          gl.uniform4f(
+            uScroll,
+            scr.x,
+            scr.y,
+            reducedMotion ? 0 : Math.max(-1, Math.min(1, scr.vy / 1200)),
+            reducedMotion ? 0 : Math.max(-1, Math.min(1, scr.vx / 1200)),
+          );
+        }
         if (uBoxCount) gl.uniform1i(uBoxCount, bodies.length);
         if (uBoxes) gl.uniform4fv(uBoxes, boxesArr);
         if (uMeta) gl.uniform4fv(uMeta, metaArr);
@@ -642,11 +669,23 @@ function useAutoLiquidDomBinding(reducedMotion: boolean) {
         el.tagName === 'SELECT' ||
         el.classList.contains('liquid-glass-input');
 
+      const isCardSurface =
+        !isInput &&
+        !el.classList.contains('liquid-glass-btn') &&
+        !el.classList.contains('btn') &&
+        !el.closest('header, aside, .topbar-wrap, .unsaved-bar, .lg-modal-backdrop, .lg-accordion-inner') &&
+        (el.classList.contains('card') ||
+          el.classList.contains('setup-card') ||
+          el.classList.contains('tier-card') ||
+          el.classList.contains('doc-card') ||
+          el.classList.contains('status-service-card') ||
+          el.classList.contains('status-banner'));
+
       const id = `auto-lg-${++seq}`;
       const unregister = liquidEngine.registerBody({
         id,
         element: el,
-        renderBackend: 'css',
+        renderBackend: isCardSurface ? 'webgl' : 'css',
         draggable: false,
         collision: false,
         elastic: false,

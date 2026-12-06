@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Activity,
+  AlertOctagon,
   ArrowUpRight,
   BookOpen,
   ChevronDown,
@@ -13,10 +14,13 @@ import {
   Menu,
   Scale,
   Shield,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { LOGO_URL } from '../../api';
 import { LiquidButton, LiquidCluster } from '../liquid/LiquidSurface';
+import { LiquidChromeLens } from '../liquid/LiquidChromeLens';
+import { useHealthMonitor } from '../../hooks/useHealthMonitor';
 import { spring } from '../../lib/motion-tokens';
 
 interface TopbarProps {
@@ -44,7 +48,9 @@ export const Topbar = ({ user, onLogout, onMobileToggle, isPublic }: TopbarProps
   const [legalOpen, setLegalOpen] = useState(false);
   const [mobilePublicOpen, setMobilePublicOpen] = useState(false);
   const legalRef = useRef<HTMLDivElement>(null);
+  const capsuleRef = useRef<HTMLElement>(null);
 
+  const health = useHealthMonitor(20000);
   const displayName = user?.globalName || user?.username || 'Member';
 
   const activePublicId =
@@ -87,9 +93,33 @@ export const Topbar = ({ user, onLogout, onMobileToggle, isPublic }: TopbarProps
 
   const showPublicNav = Boolean(isPublic || !onMobileToggle);
 
+  const statusBadgeText =
+    health.overall === 'outage'
+      ? !health.browserOnline
+        ? 'Offline'
+        : !health.apiReachable
+          ? 'API Down'
+          : health.payload?.bot?.status === 'down'
+            ? 'Bot Down'
+            : 'Outage'
+      : health.overall === 'degraded'
+        ? 'Degraded'
+        : health.overall === 'checking'
+          ? 'Checking'
+          : 'Operational';
+
+  const statusBadgeTone =
+    health.overall === 'outage'
+      ? { color: '#fca5a5', borderColor: 'rgba(248, 113, 113, 0.35)' }
+      : health.overall === 'degraded' || health.overall === 'checking'
+        ? { color: '#fcd34d', borderColor: 'rgba(251, 191, 36, 0.3)' }
+        : { color: '#6ee7b7' };
+
   return (
     <div className="topbar-wrap">
-      <header className="topbar-capsule liquid-glass liquid-glass-capsule lg-chromatic">
+      <header ref={capsuleRef} className="topbar-capsule liquid-glass liquid-glass-capsule lg-chromatic">
+        <LiquidChromeLens containerRef={capsuleRef} cornerRadius={29} />
+
         {/* Left: Mobile Trigger + Brand / Ecosystem link */}
         <div className="topbar-left">
           {onMobileToggle ? (
@@ -136,7 +166,7 @@ export const Topbar = ({ user, onLogout, onMobileToggle, isPublic }: TopbarProps
                 color: 'var(--text-sub)',
               }}
             >
-              <span className="status-dot status-dot-live" />
+              <span className={`status-dot ${health.overall === 'operational' ? 'status-dot-live' : ''}`} />
               <span>syncink.site</span>
               <ArrowUpRight size={12} style={{ color: 'var(--text-dim)' }} />
             </a>
@@ -154,7 +184,7 @@ export const Topbar = ({ user, onLogout, onMobileToggle, isPublic }: TopbarProps
           </nav>
         )}
 
-        {/* Right: Quick Status / Legal / User Controls */}
+        {/* Right: Quick Live Status / Legal / User Controls */}
         <div className="topbar-right">
           {!showPublicNav && (
             <>
@@ -168,11 +198,20 @@ export const Topbar = ({ user, onLogout, onMobileToggle, isPublic }: TopbarProps
                   padding: '6px 12px',
                   borderRadius: 9999,
                   fontSize: 12,
-                  color: '#6ee7b7',
+                  ...statusBadgeTone,
                 }}
+                title={health.detail}
               >
-                <Activity size={13} />
-                <span>Operational</span>
+                {health.overall === 'outage' ? (
+                  !health.browserOnline || !health.apiReachable ? (
+                    <WifiOff size={13} />
+                  ) : (
+                    <AlertOctagon size={13} />
+                  )
+                ) : (
+                  <Activity size={13} />
+                )}
+                <span>{statusBadgeText}</span>
               </NavLink>
 
               <div ref={legalRef} className="hide-on-mobile" style={{ position: 'relative' }}>
@@ -240,11 +279,7 @@ export const Topbar = ({ user, onLogout, onMobileToggle, isPublic }: TopbarProps
           )}
 
           {showPublicNav && (
-            <LiquidButton
-              to={user ? '/' : '/'}
-              tone="primary"
-              className="btn-sm"
-            >
+            <LiquidButton to="/" tone="primary" className="btn-sm">
               <LayoutDashboard size={13} />
               <span>{user ? 'Console' : 'Sign In'}</span>
             </LiquidButton>
@@ -260,7 +295,10 @@ export const Topbar = ({ user, onLogout, onMobileToggle, isPublic }: TopbarProps
                     <span>{displayName.charAt(0).toUpperCase()}</span>
                   )}
                 </div>
-                <span className="hide-on-mobile" style={{ maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span
+                  className="hide-on-mobile"
+                  style={{ maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                >
                   {displayName}
                 </span>
               </div>

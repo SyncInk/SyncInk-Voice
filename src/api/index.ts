@@ -3,6 +3,7 @@ import fs from 'fs';
 import express, { NextFunction, Request, Response } from 'express';
 import cors from 'cors';
 import path from 'path';
+import mongoose from 'mongoose';
 import { ChannelType, Guild, GuildBasedChannel, PermissionFlagsBits } from 'discord.js';
 import { ENV } from '../config/config';
 import { UserProfile } from '../database/models/UserProfile';
@@ -656,8 +657,165 @@ export const startApi = (bot: SyncinkBot) => {
     next();
   });
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, uptime: process.uptime() });
+  const WS_LABELS: Record<number, string> = {
+    0: 'READY',
+    1: 'CONNECTING',
+    2: 'RECONNECTING',
+    3: 'IDLE',
+    4: 'NEARLY',
+    5: 'DISCONNECTED',
+    6: 'WAITING_FOR_GUILDS',
+    7: 'IDENTIFYING',
+    8: 'RESUMING',
+  };
+
+  const DB_LABELS: Record<number, string> = {
+    0: 'DISCONNECTED',
+    1: 'CONNECTED',
+    2: 'CONNECTING',
+    3: 'DISCONNECTING',
+  };
+
+  interface HealthSample {
+    timestamp: string;
+    status: 'operational' | 'degraded' | 'outage';
+    botReady: boolean;
+    dbConnected: boolean;
+    wsPingMs: number | null;
+    dbPingMs: number | null;
+  }
+
+  const healthHistory: HealthSample[] = [];
+  const MAX_HEALTH_SAMPLES = 90;
+
+  const collectHealthSnapshot = async (recordSample = false) => {
+    const dbState = mongoose.connection.readyState;
+    const dbStateLabel = DB_LABELS[dbState] ?? 'UNKNOWN';
+    let dbConnected = dbState === 1;
+    let dbPingMs: number | null = null;
+    let dbError: string | null = null;
+
+    if (dbState === 1 && mongoose.connection.db) {
+      const dbStart = performance.now();
+      try {
+        await Promise.race([
+          mongoose.connection.db.admin().ping(),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Database ping timeout')), 3000),
+          ),
+        ]);
+        dbPingMs = Math.max(1, Math.round(performance.now() - dbStart));
+      } catch (err: any) {
+        dbConnected = false;
+        dbError = err?.message || 'Database ping failed';
+      }
+    } else {
+      dbError = `Mongoose readyState ${dbStateLabel}`;
+    }
+
+    const botReady = Boolean(bot.isReady());
+    const wsStatus = bot.ws?.status ?? 5;
+    const wsLabel = WS_LABELS[wsStatus] ?? 'UNKNOWN';
+    const rawPing = typeof bot.ws?.ping === 'number' && Number.isFinite(bot.ws.ping) ? Math.round(bot.ws.ping) : -1;
+    const wsPingMs = rawPing >= 0 ? rawPing : null;
+    const isReconnecting = wsStatus === 1 || wsStatus === 2 || wsStatus === 6 || wsStatus === 7 || wsStatus === 8;
+
+    let botStatus: 'operational' | 'degraded' | 'down' = 'operational';
+    if (!botReady && !isReconnecting) {
+      botStatus = 'down';
+    } else if (!botReady || (wsPingMs !== null && wsPingMs > 450)) {
+      botStatus = 'degraded';
+    }
+
+    let overallStatus: 'operational' | 'degraded' | 'outage' = 'operational';
+    if (botStatus === 'down' || !dbConnected) {
+      overallStatus = 'outage';
+    } else if (botStatus === 'degraded' || (dbPingMs !== null && dbPingMs > 600)) {
+      overallStatus = 'degraded';
+    }
+
+    const activeRooms = dbConnected ? await TempChannel.countDocuments().catch(() => null) : null;
+    const timestamp = new Date().toISOString();
+
+    if (
+      recordSample ||
+      healthHistory.length === 0 ||
+      healthHistory[healthHistory.length - 1].status !== overallStatus
+    ) {
+      healthHistory.push({
+        timestamp,
+        status: overallStatus,
+        botReady,
+        dbConnected,
+        wsPingMs,
+        dbPingMs,
+      });
+      if (healthHistory.length > MAX_HEALTH_SAMPLES) {
+        healthHistory.shift();
+      }
+    }
+
+    return {
+      ok: overallStatus === 'operational',
+      status: overallStatus,
+      uptime: process.uptime(),
+      timestamp,
+      api: {
+        status: 'operational' as const,
+        uptimeSeconds: Math.floor(process.uptime()),
+        startedAt: new Date(bot.startedAt).toISOString(),
+      },
+      bot: {
+        status: botStatus,
+        ready: botReady,
+        wsStatus,
+        wsLabel,
+        pingMs: wsPingMs,
+        guilds: bot.guilds?.cache?.size ?? 0,
+        uptimeSeconds: bot.uptime ? Math.floor(bot.uptime / 1000) : 0,
+        tag: bot.user?.tag ?? null,
+        lastDisconnectAt: bot.lastDisconnectAt ? new Date(bot.lastDisconnectAt).toISOString() : null,
+        lastError: bot.lastError,
+      },
+      database: {
+        status: dbConnected ? (dbPingMs !== null && dbPingMs > 600 ? 'degraded' : 'operational') : 'down',
+        connected: dbConnected,
+        readyState: dbState,
+        stateLabel: dbStateLabel,
+        pingMs: dbPingMs,
+        error: dbError,
+      },
+      rooms: {
+        activeCount: activeRooms,
+      },
+      events: bot.recentEvents,
+      history: healthHistory,
+    };
+  };
+
+  setTimeout(() => {
+    void collectHealthSnapshot(true).catch(() => null);
+  }, 4000);
+  setInterval(() => {
+    void collectHealthSnapshot(true).catch(() => null);
+  }, 30 * 1000);
+
+  app.get(['/api/health', '/api/status'], async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    try {
+      const snapshot = await collectHealthSnapshot(false);
+      res.json(snapshot);
+    } catch (err: any) {
+      res.status(500).json({
+        ok: false,
+        status: 'outage',
+        uptime: process.uptime(),
+        timestamp: new Date().toISOString(),
+        error: err?.message || 'Health telemetry check failed',
+      });
+    }
   });
 
   const handleOAuthLogin = (req: Request, res: Response) => {

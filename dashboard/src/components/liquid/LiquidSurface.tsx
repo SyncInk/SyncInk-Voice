@@ -77,7 +77,11 @@ export const LiquidGlass = React.forwardRef<HTMLElement, LiquidGlassProps>(funct
   const autoId = useId();
   const localRef = useRef<HTMLElement | null>(null);
   const { reducedMotion } = useLiquid();
-  const effectiveBackend = renderBackend ?? (draggable ? 'webgl' : 'css');
+  const effectiveBackend =
+    renderBackend ??
+    (draggable || variant === 'elevated' || variant === 'surface' || variant === 'panel'
+      ? 'webgl'
+      : 'css');
 
   const setRefs = (node: HTMLElement | null) => {
     localRef.current = node;

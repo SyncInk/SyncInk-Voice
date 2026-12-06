@@ -1,13 +1,15 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useState, useCallback, useEffect } from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
+import { LogOut } from 'lucide-react';
 import { useToast } from './hooks/useToast';
 import { ToastContainer } from './components/ui/Toast';
+import { Modal } from './components/ui/Modal';
 import { Sidebar, NAV_ACCESS, type PermLevel } from './components/layout/Sidebar';
 import { Topbar } from './components/layout/Topbar';
 import { PublicFooter } from './components/layout/PublicFooter';
 import { LiquidProvider } from './components/liquid/LiquidProvider';
-import { LiquidGlass } from './components/liquid/LiquidSurface';
+import { LiquidButton, LiquidGlass } from './components/liquid/LiquidSurface';
 import { transition } from './lib/motion-tokens';
 import LoginPage from './pages/Login';
 import Home from './pages/Home';
@@ -305,6 +307,8 @@ export default function App() {
   const [guilds, setGuilds] = useState<Guild[]>([]);
   const [selectedGuild, setSelectedGuild] = useState<Guild | null>(null);
   const [loading, setLoading] = useState(true);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const { toasts, addToast, removeToast } = useToast();
 
   useEffect(() => {
@@ -387,13 +391,23 @@ export default function App() {
     window.location.href = resolveApiUrl(`/api/auth/login?return_to=${encodeURIComponent(returnUrl)}`);
   }, []);
 
-  const handleLogout = useCallback(async () => {
-    await API.logout();
-    setUser(null);
-    setGuilds([]);
-    setSelectedGuild(null);
-    localStorage.removeItem('syncink_selected_guild');
-    addToast('info', 'You have been logged out.');
+  const requestLogout = useCallback(() => {
+    setLogoutConfirmOpen(true);
+  }, []);
+
+  const confirmLogout = useCallback(async () => {
+    setLoggingOut(true);
+    try {
+      await API.logout();
+      setUser(null);
+      setGuilds([]);
+      setSelectedGuild(null);
+      localStorage.removeItem('syncink_selected_guild');
+      setLogoutConfirmOpen(false);
+      addToast('info', 'You have been logged out.');
+    } finally {
+      setLoggingOut(false);
+    }
   }, [addToast]);
 
   return (
@@ -438,7 +452,7 @@ export default function App() {
               <Route
                 path="/privacy"
                 element={
-                  <PublicLayout user={user} onLogout={handleLogout}>
+                  <PublicLayout user={user} onLogout={requestLogout}>
                     <motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
                       <Privacy />
                     </motion.div>
@@ -448,7 +462,7 @@ export default function App() {
               <Route
                 path="/terms"
                 element={
-                  <PublicLayout user={user} onLogout={handleLogout}>
+                  <PublicLayout user={user} onLogout={requestLogout}>
                     <motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
                       <Terms />
                     </motion.div>
@@ -458,7 +472,7 @@ export default function App() {
               <Route
                 path="/faq"
                 element={
-                  <PublicLayout user={user} onLogout={handleLogout}>
+                  <PublicLayout user={user} onLogout={requestLogout}>
                     <motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
                       <FAQ />
                     </motion.div>
@@ -468,7 +482,7 @@ export default function App() {
               <Route
                 path="/guide"
                 element={
-                  <PublicLayout user={user} onLogout={handleLogout}>
+                  <PublicLayout user={user} onLogout={requestLogout}>
                     <motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
                       <Guide />
                     </motion.div>
@@ -478,7 +492,7 @@ export default function App() {
               <Route
                 path="/status"
                 element={
-                  <PublicLayout user={user} onLogout={handleLogout}>
+                  <PublicLayout user={user} onLogout={requestLogout}>
                     <motion.div variants={pv} initial="initial" animate="animate" exit="exit" transition={transition.enter}>
                       <Status />
                     </motion.div>
@@ -500,13 +514,46 @@ export default function App() {
                         localStorage.setItem('syncink_selected_guild', g.id);
                         setSelectedGuild(g);
                       }}
-                      onLogout={handleLogout}
+                      onLogout={requestLogout}
                       addToast={addToast}
                     />
                   )
                 }
               />
             </Routes>
+            <Modal
+              open={logoutConfirmOpen}
+              onClose={() => !loggingOut && setLogoutConfirmOpen(false)}
+              title="Sign out of SyncInk Voice?"
+              subtitle={user ? `Signed in as ${user.globalName ?? user.username}` : undefined}
+              maxWidth={430}
+              footer={
+                <>
+                  <LiquidButton
+                    tone="ghost"
+                    className="btn-sm"
+                    disabled={loggingOut}
+                    onClick={() => setLogoutConfirmOpen(false)}
+                  >
+                    Stay Signed In
+                  </LiquidButton>
+                  <LiquidButton
+                    tone="danger"
+                    className="btn-sm"
+                    disabled={loggingOut}
+                    onClick={confirmLogout}
+                  >
+                    <LogOut size={13} />
+                    <span>{loggingOut ? 'Signing out...' : 'Yes, Log Out'}</span>
+                  </LiquidButton>
+                </>
+              }
+            >
+              <p style={{ fontSize: 13.5, color: 'var(--text-sub)', lineHeight: 1.55 }}>
+                Are you sure you want to sign out? You will need to authorize with Discord again to
+                access your server consoles.
+              </p>
+            </Modal>
             <ToastContainer toasts={toasts} onRemove={removeToast} />
           </BrowserRouter>
         )}

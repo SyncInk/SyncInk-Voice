@@ -1,12 +1,11 @@
 /**
- * SyncInk Living Liquid Glass — Multi-Surface Rounded-Rect Physics & Optical Bridging Engine
+ * SyncInk Living Liquid Glass — Apple iOS Passing-By Optical Physics & Multi-Surface Engine
  *
  * Manages:
- * - Static layout anchors with zero-reflow arithmetic scroll projection
- * - Cursor & touch hover reflection tracking
- * - Optional multi-box dragging & pairwise cubic smooth-minimum bridging
- * - Expanding Gaussian click/tap ripples & damped press compression pulse
- * - Strict zero-motion idle sleep when nobody is interacting
+ * - Zero-reflow arithmetic scroll projection & live scroll velocity (`scrollVy`)
+ * - Smooth pointer velocity + proximity passing-by specular wake across nearby glass elements
+ * - Moving grid & content optical refraction behind page cards and sticky chrome capsules
+ * - Multi-box cubic smooth-minimum bridging, Gaussian click ripples, and idle sleep
  */
 
 export interface LiquidImpulse {
@@ -66,6 +65,8 @@ export interface LiquidBodyRuntime {
   localY: number;
   lightAngle: number;
   glow: number;
+  passX: number;
+  passY: number;
   mergeX: number;
   mergeY: number;
   mergeStrength: number;
@@ -111,7 +112,7 @@ function readElementGeometry(el: HTMLElement) {
     cs.position === 'sticky' ||
     Boolean(el.closest("header, aside, [role='dialog'], .liquid-glass-modal"));
   const tier: 'page' | 'chrome' =
-    el.closest("header, aside, [role='dialog'], .liquid-glass-dropdown, .liquid-glass-modal") ||
+    el.closest("header, aside, [role='dialog'], .liquid-glass-dropdown, .liquid-glass-modal, .topbar-wrap, .unsaved-bar") ||
     cs.position === 'fixed'
       ? 'chrome'
       : 'page';
@@ -123,7 +124,6 @@ function readElementGeometry(el: HTMLElement) {
       parent.classList.contains('liquid-glass') ||
       parent.classList.contains('glass-panel') ||
       parent.classList.contains('glass-card') ||
-      parent.classList.contains('lg-card') ||
       parent.classList.contains('card')
     ) {
       nestDepth = 1;
@@ -148,6 +148,12 @@ function readElementGeometry(el: HTMLElement) {
   };
 }
 
+function distToBoxEdge(px: number, py: number, cx: number, cy: number, hw: number, hh: number): number {
+  const dx = Math.max(0, Math.abs(px - cx) - hw);
+  const dy = Math.max(0, Math.abs(py - cy) - hh);
+  return Math.hypot(dx, dy);
+}
+
 class LiquidPhysicsEngine {
   private bodies = new Map<string, LiquidBodyRuntime>();
   private elementSet = new WeakSet<HTMLElement>();
@@ -160,11 +166,20 @@ class LiquidPhysicsEngine {
   private reducedMotion = false;
   private lastDragEndAt = 0;
 
+  private scrollState = {
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    lastAt: 0,
+  };
+
   private pointer = {
     x: -9999,
     y: -9999,
     vx: 0,
     vy: 0,
+    lastAt: 0,
     active: false,
     down: false,
   };
@@ -182,6 +197,8 @@ class LiquidPhysicsEngine {
 
   constructor() {
     if (typeof window !== 'undefined') {
+      this.scrollState.x = window.scrollX || 0;
+      this.scrollState.y = window.scrollY || 0;
       this.setupGlobalListeners();
     }
   }
@@ -198,10 +215,19 @@ class LiquidPhysicsEngine {
     }
 
     const handlePointerMove = (e: PointerEvent) => {
+      const now = performance.now();
       const px = e.clientX;
       const py = e.clientY;
+      const dt = Math.max(0.008, Math.min(0.08, (now - (this.pointer.lastAt || now)) / 1000));
+      if (this.pointer.lastAt > 0) {
+        const rawVx = (px - this.pointer.x) / dt;
+        const rawVy = (py - this.pointer.y) / dt;
+        this.pointer.vx = this.pointer.vx * 0.5 + Math.max(-2400, Math.min(2400, rawVx)) * 0.5;
+        this.pointer.vy = this.pointer.vy * 0.5 + Math.max(-2400, Math.min(2400, rawVy)) * 0.5;
+      }
       this.pointer.x = px;
       this.pointer.y = py;
+      this.pointer.lastAt = now;
       this.pointer.active = e.pointerType !== 'touch' || this.pointer.down;
 
       if (this.dragState && this.dragState.pointerId === e.pointerId) {
@@ -240,7 +266,7 @@ class LiquidPhysicsEngine {
       if (e.pointerType === 'touch' && !this.pointer.down) return;
 
       const targetEl = document.elementFromPoint(px, py) as HTMLElement | null;
-      let hitBody: LiquidBodyRuntime | null = null;
+      let nearAny = false;
       this.bodies.forEach((b) => {
         const isHit = Boolean(
           targetEl && (targetEl === b.config.element || b.config.element.contains(targetEl)),
@@ -250,13 +276,14 @@ class LiquidPhysicsEngine {
           if (isHit) {
             this.refreshBodyRect(b);
           }
-          this.wake(420);
         }
-        if (isHit) hitBody = b;
+        if (isHit || distToBoxEdge(px, py, b.cx, b.cy, b.width * 0.5, b.height * 0.5) < 165) {
+          nearAny = true;
+        }
       });
 
-      if (hitBody) {
-        this.wake(320);
+      if (nearAny) {
+        this.wake(480);
       }
     };
 
@@ -293,8 +320,8 @@ class LiquidPhysicsEngine {
         this.emitImpulse({
           x: e.clientX,
           y: e.clientY,
-          strength: 0.85,
-          radius: Math.max(85, Math.min(185, Math.max(b.width, b.height) * 0.6)),
+          strength: 0.9,
+          radius: Math.max(90, Math.min(200, Math.max(b.width, b.height) * 0.62)),
         });
 
         if (b.config.draggable === true && !isFormControl) {
@@ -347,10 +374,24 @@ class LiquidPhysicsEngine {
     };
 
     const handleScroll = () => {
+      const now = performance.now();
+      const nextX = window.scrollX || 0;
+      const nextY = window.scrollY || 0;
+      const dt = Math.max(0.008, Math.min(0.08, (now - (this.scrollState.lastAt || now)) / 1000));
+      if (this.scrollState.lastAt > 0) {
+        const rawVx = (nextX - this.scrollState.x) / dt;
+        const rawVy = (nextY - this.scrollState.y) / dt;
+        this.scrollState.vx = this.scrollState.vx * 0.45 + Math.max(-2800, Math.min(2800, rawVx)) * 0.55;
+        this.scrollState.vy = this.scrollState.vy * 0.45 + Math.max(-3200, Math.min(3200, rawVy)) * 0.55;
+      }
+      this.scrollState.x = nextX;
+      this.scrollState.y = nextY;
+      this.scrollState.lastAt = now;
+
       this.syncViewportFromScroll();
       this.notifyGlCanvas();
-      if (this.hasWebglBodies()) {
-        this.wake(160);
+      if (!this.reducedMotion) {
+        this.wake(420);
       }
     };
 
@@ -377,7 +418,7 @@ class LiquidPhysicsEngine {
       this.bodies.forEach((b) => {
         if (b.hovered) {
           b.hovered = false;
-          this.wake(350);
+          this.wake(380);
         }
       });
     });
@@ -411,6 +452,18 @@ class LiquidPhysicsEngine {
 
   public hasBoundElement(el: HTMLElement): boolean {
     return this.elementSet.has(el);
+  }
+
+  public getScrollSnapshot() {
+    return this.scrollState;
+  }
+
+  public getPointerSnapshot() {
+    return this.pointer;
+  }
+
+  public getImpulses(): LiquidImpulse[] {
+    return this.impulses;
   }
 
   public emitImpulse(opts: {
@@ -525,6 +578,8 @@ class LiquidPhysicsEngine {
       localY: -0.4,
       lightAngle: 138,
       glow: 0,
+      passX: 50,
+      passY: 0,
       mergeX: 0,
       mergeY: 0,
       mergeStrength: 0,
@@ -592,6 +647,8 @@ class LiquidPhysicsEngine {
 
   private resetAllBodies() {
     this.dragState = null;
+    this.scrollState.vx = 0;
+    this.scrollState.vy = 0;
     this.bodies.forEach((body) => {
       body.dx = 0;
       body.dy = 0;
@@ -613,16 +670,6 @@ class LiquidPhysicsEngine {
       this.applyBodyStyles(body, performance.now());
     });
     this.notifyGlCanvas();
-  }
-
-  private hasWebglBodies(): boolean {
-    let found = false;
-    this.bodies.forEach((b) => {
-      if (!found && b.renderBackend === 'webgl' && b.tier === 'page' && b.config.element.isConnected) {
-        found = true;
-      }
-    });
-    return found;
   }
 
   public getVisiblePageBodies(
@@ -684,8 +731,8 @@ class LiquidPhysicsEngine {
 
     if (visible.length > maxCount) {
       visible.sort((a, b) => {
-        const aScore = (a.interactWeight > 0.01 ? 1000 : 0) - Math.abs(a.cy - vh * 0.5) * 0.1;
-        const bScore = (b.interactWeight > 0.01 ? 1000 : 0) - Math.abs(b.cy - vh * 0.5) * 0.1;
+        const aScore = (a.interactWeight > 0.01 ? 1000 : 0) + a.glow * 200 - Math.abs(a.cy - vh * 0.5) * 0.1;
+        const bScore = (b.interactWeight > 0.01 ? 1000 : 0) + b.glow * 200 - Math.abs(b.cy - vh * 0.5) * 0.1;
         return bScore - aScore;
       });
       const overflow = visible.slice(maxCount);
@@ -701,20 +748,25 @@ class LiquidPhysicsEngine {
     return visible;
   }
 
-  public getImpulses(): LiquidImpulse[] {
-    return this.impulses;
-  }
-
-  public getPointerSnapshot() {
-    return this.pointer;
-  }
-
   private step = (now: number) => {
     const rawDt = (now - this.lastTick) / 1000;
     this.lastTick = now;
     const dt = Math.min(0.032, Math.max(0.004, rawDt || 0.016));
 
     this.impulses = this.impulses.filter((imp) => now - imp.bornAt < 1400);
+
+    // Smooth exponential decay on scroll & pointer velocities
+    const scrollDecay = Math.exp(-9.5 * dt);
+    this.scrollState.vx *= scrollDecay;
+    this.scrollState.vy *= scrollDecay;
+    if (Math.abs(this.scrollState.vx) < 2) this.scrollState.vx = 0;
+    if (Math.abs(this.scrollState.vy) < 2) this.scrollState.vy = 0;
+
+    const ptrDecay = Math.exp(-8 * dt);
+    this.pointer.vx *= ptrDecay;
+    this.pointer.vy *= ptrDecay;
+    if (Math.abs(this.pointer.vx) < 2) this.pointer.vx = 0;
+    if (Math.abs(this.pointer.vy) < 2) this.pointer.vy = 0;
 
     const activeBodies: LiquidBodyRuntime[] = [];
     const scrollX = window.scrollX || 0;
@@ -823,24 +875,7 @@ class LiquidPhysicsEngine {
           b.lastCollisionAt = now;
         } else if (edgeDist < mergeRange) {
           const prox = Math.max(0, 1 - edgeDist / mergeRange);
-          const dragApproaching =
-            (a.dragging && a.vx * dirX + a.vy * dirY > 12) ||
-            (b.dragging && b.vx * dirX + b.vy * dirY < -12);
-
-          if (dragApproaching && !activePullAway) {
-            const attract = prox * 32 * dt;
-            if (!a.dragging && b.dragging) {
-              a.vx += dirX * attract;
-              a.vy += dirY * attract;
-            }
-            if (!b.dragging && a.dragging) {
-              b.vx -= dirX * attract;
-              b.vy -= dirY * attract;
-            }
-          }
-
-          const detachFade = activePullAway ? 0.25 : a.dragging || b.dragging ? 1.0 : 0.65;
-          const bw = prox * detachFade;
+          const bw = prox * (activePullAway ? 0.25 : 0.75);
           if (bw > 0.06) {
             a.mergeX += dirX * bw;
             a.mergeY += dirY * bw;
@@ -853,7 +888,8 @@ class LiquidPhysicsEngine {
       }
     }
 
-    let totalEnergy = 0;
+    let totalEnergy = Math.abs(this.scrollState.vy) * 0.05;
+    const scrollMag = Math.min(1, Math.abs(this.scrollState.vy) / 1400);
 
     for (const body of activeBodies) {
       const cfg = body.config;
@@ -867,20 +903,47 @@ class LiquidPhysicsEngine {
       const mass = cfg.mass ?? 1;
       const maxShift = cfg.maxShift ?? DEFAULT_MAX_SHIFT;
 
-      const targetGlow = body.hovered || body.dragging || body.pressed ? 1 : 0;
-      body.glow += (targetGlow - body.glow) * Math.min(1, 12 * dt);
+      const curX = body.cx + body.dx;
+      const curY = body.cy + body.dy;
+      const edgeDist = this.pointer.active
+        ? distToBoxEdge(this.pointer.x, this.pointer.y, curX, curY, body.width * 0.5, body.height * 0.5)
+        : 9999;
 
-      if ((body.hovered || body.dragging) && this.pointer.active) {
-        const curX = body.cx + body.dx;
-        const curY = body.cy + body.dy;
+      // Apple iOS Passing-By Magnetic Caustic Wake (spreads luminous specular across nearby neighbors!)
+      const passWake =
+        this.pointer.active && edgeDist < 165
+          ? Math.exp(-(edgeDist * edgeDist) / (2 * 64 * 64)) * 0.74
+          : 0;
+      const scrollWake = scrollMag * (body.tier === 'chrome' ? 0.85 : 0.36);
+
+      const targetGlow = Math.max(
+        body.hovered || body.dragging || body.pressed ? 1 : 0,
+        passWake,
+        scrollWake,
+      );
+      body.glow += (targetGlow - body.glow) * Math.min(1, 14 * dt);
+      if (body.glow < 0.004 && targetGlow === 0) body.glow = 0;
+
+      if ((body.hovered || body.dragging || passWake > 0.04) && this.pointer.active) {
         const lx = (this.pointer.x - curX) / Math.max(1, body.width * 0.5);
         const ly = (this.pointer.y - curY) / Math.max(1, body.height * 0.5);
-        body.localX += (Math.max(-1, Math.min(1, lx)) - body.localX) * Math.min(1, 14 * dt);
-        body.localY += (Math.max(-1, Math.min(1, ly)) - body.localY) * Math.min(1, 14 * dt);
+        body.localX += (Math.max(-1, Math.min(1, lx)) - body.localX) * Math.min(1, 16 * dt);
+        body.localY += (Math.max(-1, Math.min(1, ly)) - body.localY) * Math.min(1, 16 * dt);
+
+        const nextPassX = Math.max(0, Math.min(100, ((this.pointer.x - (curX - body.width * 0.5)) / Math.max(1, body.width)) * 100));
+        const nextPassY = Math.max(0, Math.min(100, ((this.pointer.y - (curY - body.height * 0.5)) / Math.max(1, body.height)) * 100));
+        body.passX += (nextPassX - body.passX) * Math.min(1, 18 * dt);
+        body.passY += (nextPassY - body.passY) * Math.min(1, 18 * dt);
 
         const targetAngle = (Math.atan2(this.pointer.y - curY, this.pointer.x - curX) * 180) / Math.PI + 90;
         const angleDiff = ((targetAngle - body.lightAngle + 540) % 360) - 180;
-        body.lightAngle += angleDiff * Math.min(1, 12 * dt);
+        body.lightAngle += angleDiff * Math.min(1, 14 * dt);
+      } else if (scrollMag > 0.05) {
+        // When content passes by during scroll, sweep specular sheen smoothly top-to-bottom / bottom-to-top
+        const scrollDirY = Math.sign(this.scrollState.vy);
+        const sweepTargetY = scrollDirY > 0 ? 15 : 85;
+        body.passY += (sweepTargetY - body.passY) * Math.min(1, 10 * dt);
+        body.localY += (-scrollDirY * 0.55 - body.localY) * Math.min(1, 10 * dt);
       } else {
         body.localX += (0 - body.localX) * Math.min(1, 8 * dt);
         body.localY += (-0.4 - body.localY) * Math.min(1, 8 * dt);
@@ -1002,10 +1065,12 @@ class LiquidPhysicsEngine {
     const dyStr = body.dy === 0 ? '0px' : `${body.dy.toFixed(2)}px`;
     const angleStr = `${body.lightAngle.toFixed(1)}deg`;
     const glowStr = body.glow.toFixed(3);
+    const passXStr = `${body.passX.toFixed(1)}%`;
+    const passYStr = `${body.passY.toFixed(1)}%`;
     const ripStr = body.rippleStrength.toFixed(3);
     const ripAgeStr = rippleAge.toFixed(3);
 
-    const sig = `${dxStr}|${dyStr}|${angleStr}|${glowStr}|${ripStr}|${ripAgeStr}`;
+    const sig = `${dxStr}|${dyStr}|${angleStr}|${glowStr}|${passXStr}|${passYStr}|${ripStr}|${ripAgeStr}`;
     if (sig === body.lastCssSignature) return;
     body.lastCssSignature = sig;
 
@@ -1015,6 +1080,8 @@ class LiquidPhysicsEngine {
     }
     el.style.setProperty('--lg-angle', angleStr);
     el.style.setProperty('--lg-glow', glowStr);
+    el.style.setProperty('--lg-pass-x', passXStr);
+    el.style.setProperty('--lg-pass-y', passYStr);
     if (body.rippleStrength > 0 || rippleAge < 1) {
       el.style.setProperty('--lg-ripple-x', `${body.lastRippleX.toFixed(1)}%`);
       el.style.setProperty('--lg-ripple-y', `${body.lastRippleY.toFixed(1)}%`);

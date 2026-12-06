@@ -401,12 +401,19 @@ pre,
   border-radius: inherit;
   pointer-events: none;
   z-index: 1;
-  background: linear-gradient(
-    158deg,
-    rgba(255, 255, 255, calc(0.022 + var(--lg-glow, 0) * 0.018)) 0%,
-    transparent 38%,
-    rgba(255, 255, 255, 0.008) 100%
-  );
+  background:
+    radial-gradient(
+      260px circle at var(--lg-pass-x, 50%) var(--lg-pass-y, 0%),
+      rgba(255, 255, 255, calc(0.095 * var(--lg-glow, 0))) 0%,
+      rgba(170, 215, 255, calc(0.042 * var(--lg-glow, 0))) 38%,
+      transparent 75%
+    ),
+    linear-gradient(
+      158deg,
+      rgba(255, 255, 255, calc(0.025 + var(--lg-glow, 0) * 0.022)) 0%,
+      transparent 38%,
+      rgba(255, 255, 255, 0.008) 100%
+    );
   opacity: 1;
 }
 
@@ -1163,7 +1170,19 @@ pre,
   pointer-events: none;
 }
 
+.lg-chrome-lens-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 0;
+}
+
 .topbar-capsule {
+  position: relative;
+  overflow: visible;
   pointer-events: auto;
   height: 58px;
   padding: 0 14px;
@@ -1174,6 +1193,11 @@ pre,
   gap: 10px;
   max-width: 1180px;
   margin: 0 auto;
+}
+
+.topbar-capsule > :not(.lg-chrome-lens-canvas) {
+  position: relative;
+  z-index: 3;
 }
 
 .topbar-left {
@@ -1459,52 +1483,65 @@ pre,
   box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
 }
 
-/* Switch Control */
-.switch {
+/* Apple iOS Liquid Glass Droplet Switch */
+.lg-ios-switch {
   position: relative;
-  display: inline-block;
-  width: 44px;
-  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  width: 48px;
+  height: 26px;
   flex-shrink: 0;
+  cursor: pointer;
 }
 
-.switch input {
+.lg-ios-switch.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lg-ios-switch input {
+  position: absolute;
   opacity: 0;
   width: 0;
   height: 0;
 }
 
-.switch-slider {
-  position: absolute;
-  cursor: pointer;
-  inset: 0;
+.lg-ios-switch-track {
+  width: 100%;
+  height: 100%;
+  padding: 3px;
   border-radius: 9999px;
+  display: flex;
+  align-items: center;
   background: rgba(255, 255, 255, 0.1);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  transition: background-color 0.22s var(--ease-glass), border-color 0.22s ease;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: background 0.24s var(--ease-glass), border-color 0.24s ease;
 }
 
-.switch-slider::before {
-  content: '';
-  position: absolute;
-  width: 18px;
+.lg-ios-switch.is-checked .lg-ios-switch-track {
+  background: linear-gradient(135deg, rgba(88, 101, 242, 0.92), rgba(6, 182, 212, 0.88));
+  border-color: rgba(165, 180, 252, 0.6);
+}
+
+.lg-ios-switch-thumb {
+  width: 20px;
   height: 18px;
-  left: 2px;
-  top: 2px;
   border-radius: 9999px;
-  background: #e2e8f0;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
-  transition: transform 0.24s var(--ease-glass), background-color 0.2s ease;
+  background: linear-gradient(160deg, #ffffff, #e2e8f0);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.95),
+    0 2px 6px rgba(0, 0, 0, 0.42);
+  transition: background 0.16s ease, box-shadow 0.16s ease;
 }
 
-.switch input:checked + .switch-slider {
-  background: linear-gradient(135deg, #5865f2, #06b6d4);
-  border-color: rgba(165, 180, 252, 0.55);
-}
-
-.switch input:checked + .switch-slider::before {
-  transform: translateX(20px);
-  background: #ffffff;
+.lg-ios-switch.is-morphing .lg-ios-switch-thumb {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.72), rgba(186, 230, 253, 0.56));
+  backdrop-filter: blur(4px);
+  box-shadow:
+    inset 0 1px 2px rgba(255, 255, 255, 0.95),
+    inset 0 -1px 2px rgba(6, 182, 212, 0.35),
+    0 4px 12px rgba(88, 101, 242, 0.35);
 }
 
 /* 3-State Toggle */
