@@ -9,7 +9,7 @@ export const ENV = {
   PORT: process.env.PORT || 3000,
   API_BASE_URL: process.env.API_BASE_URL || '',
   DASHBOARD_URL: (process.env.DASHBOARD_URL && !process.env.DASHBOARD_URL.includes('onrender.com'))
-    ? process.env.DASHBOARD_URL
-    : 'https://www.syncink.site/dashboard/voice',
+    ? process.env.DASHBOARD_URL.replace('://www.syncink.site', '://syncink.site')
+    : 'https://syncink.site/dashboard/voice',
   BRAND_COLOR: parseInt(process.env.BRAND_COLOR || '8B5CF6', 16),
 };

@@ -70,7 +70,7 @@ const getRequestOrigin = (req: Request) => {
   const host = forwardedHost?.trim() || req.headers.host;
 
   if (!host) {
-    return 'https://www.syncink.site';
+    return 'https://syncink.site';
   }
 
   return `${protocol}://${host}`;
@@ -591,6 +591,7 @@ const refreshActiveRoomPanels = async (bot: SyncinkBot, guildId: string) => {
 
 export const startApi = (bot: SyncinkBot) => {
   const app = express();
+  app.set('trust proxy', 1);
   const normalizeOrigin = (url?: string | null) => {
     if (!url) return '';
     try {
@@ -610,7 +611,7 @@ export const startApi = (bot: SyncinkBot) => {
     'http://127.0.0.1:8080',
     'https://syncink.site',
     'https://www.syncink.site',
-    'https://syncink-voice.onrender.com',
+    'https://voice.syncink.site',
   ]);
 
   if (ENV.DASHBOARD_URL) {
@@ -630,8 +631,8 @@ export const startApi = (bot: SyncinkBot) => {
         const norm = normalizeOrigin(origin);
         if (
           allowedOrigins.has(norm) ||
+          norm.endsWith('.syncink.site') ||
           norm.endsWith('.vercel.app') ||
-          norm.endsWith('.onrender.com') ||
           (!ENV.DASHBOARD_URL && !ENV.API_BASE_URL)
         ) {
           return callback(null, true);
@@ -672,7 +673,7 @@ export const startApi = (bot: SyncinkBot) => {
     const returnToQuery = typeof req.query.return_to === 'string' ? req.query.return_to.trim() : null;
     const referer = typeof req.headers.referer === 'string' ? req.headers.referer.trim() : null;
 
-    let dashboardUrl = 'https://www.syncink.site/dashboard/voice';
+    let dashboardUrl = 'https://syncink.site/dashboard/voice';
 
     if (returnToQuery && (returnToQuery.includes('syncink.site') || returnToQuery.includes('localhost') || returnToQuery.includes('127.0.0.1'))) {
       dashboardUrl = returnToQuery;
@@ -681,37 +682,40 @@ export const startApi = (bot: SyncinkBot) => {
         const parsed = new URL(referer);
         dashboardUrl = `${parsed.origin}/dashboard/voice`;
       } catch {
-        dashboardUrl = 'https://www.syncink.site/dashboard/voice';
+        dashboardUrl = 'https://syncink.site/dashboard/voice';
       }
     } else if (requestOrigin.includes('localhost') || requestOrigin.includes('127.0.0.1')) {
       dashboardUrl = `${requestOrigin}/dashboard/voice`;
     } else if (ENV.DASHBOARD_URL && !ENV.DASHBOARD_URL.includes('onrender.com')) {
       dashboardUrl = ENV.DASHBOARD_URL;
-    } else {
-      dashboardUrl = 'https://www.syncink.site/dashboard/voice';
     }
 
-    // ABSOLUTE RULE: In production, dashboardUrl must NEVER point to onrender.com
+    // Normalize www.syncink.site to canonical apex and never bounce back to onrender.com
+    dashboardUrl = dashboardUrl.replace('://www.syncink.site', '://syncink.site');
     if (dashboardUrl.includes('onrender.com')) {
-      dashboardUrl = 'https://www.syncink.site/dashboard/voice';
+      dashboardUrl = 'https://syncink.site/dashboard/voice';
     }
 
     // Discord OAuth redirect_uri
     // CRITICAL: Discord requires redirect_uri to match EXACTLY what is registered
     // in Discord Developer Portal OAuth2 settings.
-    let redirectUri = 'https://syncink-voice.onrender.com/api/auth/discord/callback';
+    const hostHeader = (req.headers.host || '').split(':')[0].toLowerCase();
+    const isLocalHost = hostHeader === 'localhost' || hostHeader === '127.0.0.1';
+    const configuredRedirect = process.env.DISCORD_REDIRECT_URI?.trim();
+    let redirectUri = 'https://voice.syncink.site/api/auth/discord/callback';
 
-    if (process.env.DISCORD_REDIRECT_URI) {
-      redirectUri = process.env.DISCORD_REDIRECT_URI;
-    } else if (req.headers.host && (req.headers.host.includes('localhost') || req.headers.host.includes('127.0.0.1'))) {
+    if (isLocalHost) {
       const proto = req.protocol || 'http';
       redirectUri = `${proto}://${req.headers.host}/api/auth/discord/callback`;
-    } else if (req.headers.host && req.headers.host.includes('onrender.com')) {
-      redirectUri = `https://${req.headers.host}/api/auth/discord/callback`;
-    } else if (ENV.API_BASE_URL && !ENV.API_BASE_URL.includes('syncink.site')) {
-      redirectUri = `${ENV.API_BASE_URL.replace(/\/+$/, '')}/api/auth/discord/callback`;
-    } else {
-      redirectUri = 'https://syncink-voice.onrender.com/api/auth/discord/callback';
+    } else if (configuredRedirect && !configuredRedirect.includes('onrender.com')) {
+      redirectUri = configuredRedirect;
+    } else if (hostHeader === 'voice.syncink.site') {
+      redirectUri = 'https://voice.syncink.site/api/auth/discord/callback';
+    } else if (ENV.API_BASE_URL && !ENV.API_BASE_URL.includes('onrender.com') && !ENV.API_BASE_URL.includes('www.syncink.site')) {
+      const cleanBase = ENV.API_BASE_URL.replace(/\/+$/, '');
+      redirectUri = cleanBase === 'https://syncink.site'
+        ? 'https://voice.syncink.site/api/auth/discord/callback'
+        : `${cleanBase}/api/auth/discord/callback`;
     }
 
     console.log(`[OAuth] Login initiated. Return destination: ${dashboardUrl} | redirect_uri: ${redirectUri}`);
@@ -735,9 +739,9 @@ export const startApi = (bot: SyncinkBot) => {
     const stateRecord = state ? oauthStates.get(state) : null;
     const requestOrigin = getRequestOrigin(req);
 
-    let fallbackDashboardUrl = 'https://www.syncink.site/dashboard/voice';
+    let fallbackDashboardUrl = 'https://syncink.site/dashboard/voice';
     if (stateRecord?.dashboardUrl && !stateRecord.dashboardUrl.includes('onrender.com')) {
-      fallbackDashboardUrl = stateRecord.dashboardUrl;
+      fallbackDashboardUrl = stateRecord.dashboardUrl.replace('://www.syncink.site', '://syncink.site');
     } else if (requestOrigin.includes('localhost') || requestOrigin.includes('127.0.0.1')) {
       fallbackDashboardUrl = `${requestOrigin}/dashboard/voice`;
     }
@@ -760,9 +764,9 @@ export const startApi = (bot: SyncinkBot) => {
       });
 
       // Target URL to send the user back to - NEVER allow onrender.com
-      let targetUrl = stateRecord.dashboardUrl || 'https://www.syncink.site/dashboard/voice';
+      let targetUrl = (stateRecord.dashboardUrl || 'https://syncink.site/dashboard/voice').replace('://www.syncink.site', '://syncink.site');
       if (targetUrl.includes('onrender.com')) {
-        targetUrl = 'https://www.syncink.site/dashboard/voice';
+        targetUrl = 'https://syncink.site/dashboard/voice';
       }
 
       const isHttps = isHttpsUrl(targetUrl) || Boolean(req.secure) || req.headers['x-forwarded-proto'] === 'https';
@@ -1670,7 +1674,7 @@ export const startApi = (bot: SyncinkBot) => {
       res.status(200).json({
         status: 'online',
         message: 'SyncInk Voice API is active.',
-        dashboard: ENV.DASHBOARD_URL || 'https://www.syncink.site/dashboard/voice',
+        dashboard: ENV.DASHBOARD_URL || 'https://syncink.site/dashboard/voice',
       });
     };
     app.get(['/dashboard/voice', '/dashboard/voice/', '/dashboard/voice/*'], sendFallbackJson);

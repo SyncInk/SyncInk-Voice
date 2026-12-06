@@ -180,7 +180,7 @@ export default function App() {
     if (typeof window !== 'undefined' && window.location.hostname.endsWith('.onrender.com')) {
       const search = window.location.search || '';
       const hash = window.location.hash || '';
-      window.location.replace(`https://www.syncink.site/dashboard/voice${search}${hash}`);
+      window.location.replace(`https://syncink.site/dashboard/voice${search}${hash}`);
     }
   }, []);
 
@@ -250,7 +250,7 @@ export default function App() {
     // Preserve current website origin and subpath for post-login redirect
     const returnUrl = (typeof window !== 'undefined' && window.location.origin)
       ? `${window.location.origin}/dashboard/voice`
-      : 'https://www.syncink.site/dashboard/voice';
+      : 'https://syncink.site/dashboard/voice';
     window.location.href = resolveApiUrl(`/api/auth/login?return_to=${encodeURIComponent(returnUrl)}`);
   }, []);
 
