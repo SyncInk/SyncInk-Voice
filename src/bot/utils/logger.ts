@@ -1,7 +1,7 @@
 import { EmbedBuilder, Guild, TextChannel } from 'discord.js';
 import { GuildSettings } from '../../database/models/GuildSettings';
 
-export type LogEventType = 
+export type LogEventType =
   | 'channelCreated'
   | 'channelDeleted'
   | 'channelRenamed'
@@ -25,7 +25,7 @@ interface LogEventOptions {
 
 export const logEvent = async (options: LogEventOptions) => {
   try {
-    const settings = await GuildSettings.findOne({ guildId: options.guild.id });
+    const settings = await GuildSettings.findOne({ guildId: options.guild.id }).lean();
     if (!settings || !settings.loggingChannelId || !settings.loggingEvents) return;
 
     if (!settings.loggingEvents[options.type]) return;
@@ -41,14 +41,14 @@ export const logEvent = async (options: LogEventOptions) => {
 
     if (options.fields) embed.addFields(options.fields);
     if (options.executor) {
-      embed.setFooter({ 
-        text: `Action by: ${options.executor.tag} (${options.executor.id})`, 
-        iconURL: options.executor.avatarUrl || undefined 
+      embed.setFooter({
+        text: `${options.executor.tag} (${options.executor.id})`,
+        iconURL: options.executor.avatarUrl || undefined,
       });
     }
 
     await channel.send({ embeds: [embed] }).catch(() => null);
-  } catch (error) {
+  } catch {
     // Fail gracefully
   }
 };

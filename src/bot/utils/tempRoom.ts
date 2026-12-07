@@ -60,11 +60,23 @@ const clearOwnershipWarningTimer = (guildId: string, channelId: string) => {
   }
 };
 
+const setupFeaturesCache = new Map<string, { expiresAt: number; features: Record<string, boolean> }>();
+
 export const isFeatureEnabled = async (tempChannel: ITempChannel, featureKey: keyof typeof featuresDefault): Promise<boolean> => {
-  let features = { ...featuresDefault };
+  let features: Record<string, boolean> = { ...featuresDefault };
   if (tempChannel.setupId && !tempChannel.setupId.startsWith('legacy_')) {
-    const setup = await GuildSetup.findById(tempChannel.setupId).lean();
-    if (setup && setup.features) features = { ...features, ...setup.features };
+    const now = Date.now();
+    const cached = setupFeaturesCache.get(tempChannel.setupId);
+    if (cached && cached.expiresAt > now) {
+      features = { ...features, ...cached.features };
+    } else {
+      const setup = await GuildSetup.findById(tempChannel.setupId).lean().catch(() => null);
+      if (setup && setup.features) {
+        const feats = setup.features as unknown as Record<string, boolean>;
+        setupFeaturesCache.set(tempChannel.setupId, { expiresAt: now + 8000, features: feats });
+        features = { ...features, ...feats };
+      }
+    }
   }
   return features[featureKey] !== false;
 };
@@ -73,11 +85,11 @@ export const enforceFeature = async (tempChannel: ITempChannel, featureKey: keyo
   const enabled = await isFeatureEnabled(tempChannel, featureKey);
   if (!enabled) {
     const title = `${EMOJIS.REFUSED} Feature Disabled`;
-    const disabledMsg = 'This feature is currently `disabled` by the server administration.';
-    if (interaction.deferred) {
-      await interaction.editReply({ embeds: [buildRoomEmbed(title, disabledMsg)] });
+    const disabledMsg = 'This feature is currently `disabled` by server administration.';
+    if (interaction.deferred || interaction.replied) {
+      await interaction.editReply({ embeds: [buildRoomEmbed(title, disabledMsg)] }).catch(() => null);
     } else {
-      await interaction.reply({ embeds: [buildRoomEmbed(title, disabledMsg)], ephemeral: true });
+      await interaction.reply({ embeds: [buildRoomEmbed(title, disabledMsg)], ephemeral: true }).catch(() => null);
     }
   }
   return enabled;
@@ -153,7 +165,7 @@ const getPanelMarker = (voiceChannelId: string) => `${PANEL_FOOTER_PREFIX} | ${v
 
 export const buildControlPanelEmbed = (
   member: GuildMember,
-  dashboardUrl?: string,
+  _dashboardUrl?: string,
   settings?: IGuildSettings | null,
   tempChannel?: ITempChannel | null,
   voiceChannel?: VoiceChannel | null,
@@ -169,55 +181,74 @@ export const buildControlPanelEmbed = (
   const isHidden = tempChannel?.isHidden ?? false;
   const isNsfw = tempChannel?.isNsfw ?? false;
 
-  const lockBadge = isLocked ? `${EMOJIS.LOCKED} \`Locked\`` : `${EMOJIS.UNLOCKED} \`Public\``;
-  const ghostBadge = isHidden ? `${EMOJIS.SHIELD} \`Ghosted\`` : `${EMOJIS.SHIELD_CHECK} \`Visible\``;
-  const nsfwBadge = isNsfw ? `${EMOJIS.NSFW} \`NSFW\`` : `${EMOJIS.SFW} \`Safe\``;
-  const limitBadge = currentLimit > 0 ? `\`${currentMembers} / ${currentLimit}\`` : `\`${currentMembers} / ∞\``;
+  const limitBadgeText = currentLimit > 0 ? `${currentMembers} / ${currentLimit}` : `${currentMembers} / ∞`;
   const bitrateKbps = Math.round((voiceChannel?.bitrate || tempChannel?.bitrate || 64000) / 1000);
   const regionText = voiceChannel?.rtcRegion ? voiceChannel.rtcRegion.toUpperCase() : 'AUTO';
 
-  const overviewLines = [
-    `> * ${EMOJIS.HOST} **Host:** <@${roomOwner?.id || member.id}>`,
-    `> * ${EMOJIS.MEMBERS} **Members:** ${limitBadge}`,
-    `> * ${EMOJIS.SHIELD_CHECK} **Access:** ${lockBadge} • ${ghostBadge} • ${nsfwBadge}`,
-    `> * ${EMOJIS.VOLUME} **Quality:** \`${bitrateKbps} kbps\` • \`${regionText}\``,
-  ];
-
-  if (tempChannel?.status) {
-    overviewLines.push(`> * ${EMOJIS.SUGGESTION} **Topic:** *"${tempChannel.status}"*`);
-  }
-
-  const description = [
-    ...overviewLines,
-    '',
-    '### ⚙️ Quick Control Center',
-    'Use the menus below to manage permissions, room properties, or invite others.',
-    '',
-    '-# 💡 Tip: Set your preferred defaults on the dashboard, then tap **Load Settings**!',
-  ].join('\n');
+  const statusSection = tempChannel?.status
+    ? `\n\n> ${EMOJIS.SUGGESTION} **Topic:** *${tempChannel.status}*`
+    : '';
 
   const embed = new EmbedBuilder()
     .setColor(ENV.BRAND_COLOR)
     .setAuthor({
-      name: voiceChannel?.name ? `${voiceChannel.name} • Room Controls` : 'Voice Room Control Panel',
+      name: voiceChannel?.name || 'Temporary Voice Channel',
       iconURL:
+        member.guild.iconURL({ size: 64 }) ||
         validServerAvatar ||
-        roomOwner?.displayAvatarURL({ size: 128 }) ||
-        member.user.displayAvatarURL({ size: 128 }),
+        roomOwner?.displayAvatarURL({ size: 64 }) ||
+        member.user.displayAvatarURL({ size: 64 }),
     })
-    .setTitle(`${EMOJIS.MIC} Channel Management`)
-    .setDescription(description)
+    .setTitle(`${EMOJIS.MIC} Control Panel`)
+    .setDescription(
+      `Manage audio quality, channel access, and members from the menus below.${statusSection}\n\u200b`,
+    )
+    .addFields(
+      {
+        name: 'Host',
+        value: `${EMOJIS.HOST} <@${roomOwner?.id || member.id}>`,
+        inline: true,
+      },
+      {
+        name: 'Capacity',
+        value: `${EMOJIS.MEMBERS} **${limitBadgeText}**`,
+        inline: true,
+      },
+      {
+        name: 'Audio',
+        value: `${EMOJIS.VOLUME} **${bitrateKbps} kbps** · ${regionText}`,
+        inline: true,
+      },
+      {
+        name: 'Access',
+        value: isLocked ? `${EMOJIS.LOCKED} **Locked**` : `${EMOJIS.UNLOCKED} **Open**`,
+        inline: true,
+      },
+      {
+        name: 'Visibility',
+        value: isHidden ? `${EMOJIS.SHIELD} **Hidden**` : `${EMOJIS.SHIELD_CHECK} **Visible**`,
+        inline: true,
+      },
+      {
+        name: 'Mode',
+        value: isNsfw ? `${EMOJIS.NSFW} **NSFW**` : `${EMOJIS.SFW} **Standard**`,
+        inline: true,
+      },
+    )
     .setThumbnail(
       validServerAvatar ||
-        roomOwner?.displayAvatarURL({ size: 256 }) ||
-        member.user.displayAvatarURL({ size: 256 }),
+        roomOwner?.displayAvatarURL({ size: 128 }) ||
+        member.user.displayAvatarURL({ size: 128 }),
     )
-    .setImage(validServerBanner || 'https://cdn.worldwide-dc.com/actions/welcome/2.gif')
     .setFooter({
       text: `${getPanelMarker(voiceChannel?.id || tempChannel?.channelId || '')} • SyncInk Voice`,
       iconURL: member.guild.iconURL({ size: 64 }) || undefined,
     })
     .setTimestamp();
+
+  if (validServerBanner) {
+    embed.setImage(validServerBanner);
+  }
 
   return embed;
 };
@@ -644,67 +675,51 @@ export const refreshRoomPanel = async (
     }
   }
 
-  const marker = getPanelMarker(voiceChannel.id);
-  const recent = await textChannel.messages.fetch({ limit: 50 }).catch(() => null);
-  if (recent) {
-    const duplicates = recent.filter((message) => {
-      return message.embeds.some((embed) => embed.footer?.text?.includes(marker));
-    });
-
-    let first = true;
-    for (const message of duplicates.values()) {
-      if (first && tempChannel.panelMessageId === message.id) {
-        first = false;
-        continue;
-      }
-
-      markPanelDeletionIgnored(message.id);
-      await message.delete().catch(() => null);
-      first = false;
-    }
-  }
-
   const panelEmbed = buildControlPanelEmbed(panelOwner, dashboardUrl, guildSettings, tempChannel, voiceChannel);
-  const payload = {
-    content: `<@${panelOwner.id}>`,
-    embeds: [panelEmbed],
-    components: [...getPanelDropdowns(), ...getPanelButtons()],
-    allowedMentions: { users: [panelOwner.id] },
-  };
-
   const existingPanel = tempChannel.panelMessageId
     ? await textChannel.messages.fetch(tempChannel.panelMessageId).catch(() => null)
     : null;
 
   if (existingPanel) {
     try {
-      await existingPanel.edit(payload);
-      tempChannel.panelChannelId = textChannel.id;
-      await tempChannel.save();
-      return existingPanel;
-    } catch {
-      const sent = await sendWebhookMessage(
-        textChannel,
-        payload,
-        {
-          serverAvatar: guildSettings?.serverAvatar || null,
-          serverNickname: guildSettings?.serverNickname || null,
-          defaultName: panelOwner.guild.client.user?.username,
-        },
-      );
-
-      if (sent instanceof Message) {
-        tempChannel.panelMessageId = sent.id;
+      await existingPanel.edit({
+        content: `<@${panelOwner.id}>`,
+        embeds: [panelEmbed],
+        components: [...getPanelDropdowns(), ...getPanelButtons()],
+        allowedMentions: { parse: [] },
+      });
+      if (tempChannel.panelChannelId !== textChannel.id) {
         tempChannel.panelChannelId = textChannel.id;
         await tempChannel.save();
-        return sent;
       }
+      return existingPanel;
+    } catch {
+      // Fall through cleanly if the existing panel could not be edited
     }
   }
 
+  const marker = getPanelMarker(voiceChannel.id);
+  const recent = await textChannel.messages.fetch({ limit: 25 }).catch(() => null);
+  if (recent) {
+    const duplicates = recent.filter((message) => {
+      return message.embeds.some((embed) => embed.footer?.text?.includes(marker));
+    });
+
+    for (const message of duplicates.values()) {
+      markPanelDeletionIgnored(message.id);
+      await message.delete().catch(() => null);
+    }
+  }
+
+  const isBrandNewRoom = !tempChannel.panelMessageId;
   const sent = await sendWebhookMessage(
     textChannel,
-    payload,
+    {
+      content: `<@${panelOwner.id}>`,
+      embeds: [panelEmbed],
+      components: [...getPanelDropdowns(), ...getPanelButtons()],
+      allowedMentions: isBrandNewRoom ? { users: [panelOwner.id] } : { parse: [] },
+    },
     {
       serverAvatar: guildSettings?.serverAvatar || null,
       serverNickname: guildSettings?.serverNickname || null,
@@ -713,18 +728,9 @@ export const refreshRoomPanel = async (
   );
 
   if (sent instanceof Message) {
-    const isNewRoom = !tempChannel.panelMessageId;
     tempChannel.panelMessageId = sent.id;
     tempChannel.panelChannelId = textChannel.id;
     await tempChannel.save();
-
-    if (isNewRoom) {
-      const pingMsg = await textChannel.send(`<@${panelOwner.id}>`).catch(() => null);
-      if (pingMsg) {
-        await pingMsg.delete().catch(() => null);
-      }
-    }
-
     return sent;
   }
 

@@ -1,7 +1,15 @@
-import { MentionableSelectMenuInteraction, VoiceChannel, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  GuildMember,
+  MentionableSelectMenuInteraction,
+  VoiceChannel,
+} from 'discord.js';
 import { TempChannel } from '../../database/models/TempChannel';
 import { GuildSettings } from '../../database/models/GuildSettings';
-import { buildRoomEmbed, clearOwnershipWarning, refreshRoomPanel, enforceFeature } from '../utils/tempRoom';
+import { buildRoomEmbed, clearOwnershipWarning, enforceFeature, refreshRoomPanel } from '../utils/tempRoom';
+import { logEvent } from '../utils/logger';
 import { ENV } from '../../config/config';
 import { EMOJIS } from '../utils/emojis';
 
@@ -17,15 +25,28 @@ const getTempChannelFromInteraction = async (interaction: MentionableSelectMenuI
 
 export const handleMentionableSelectMenuInteraction = async (interaction: MentionableSelectMenuInteraction) => {
   const guild = interaction.guild;
-  const member = guild?.members.cache.get(interaction.user.id);
+  if (!guild) return;
 
-  if (!guild || !member) {
-    return;
-  }
-
+  // Acknowledge Discord immediately
   await interaction.deferUpdate().catch(() => null);
 
-  const tempChannel = await getTempChannelFromInteraction(interaction);
+  const member =
+    (interaction.member instanceof GuildMember ? interaction.member : null) ||
+    guild.members.cache.get(interaction.user.id) ||
+    (await guild.members.fetch(interaction.user.id).catch(() => null));
+
+  if (!member) {
+    return interaction.followUp({
+      embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} Member unavailable`, 'Could not resolve your member profile.')],
+      ephemeral: true,
+    });
+  }
+
+  const [tempChannel, settings] = await Promise.all([
+    getTempChannelFromInteraction(interaction),
+    GuildSettings.findOne({ guildId: guild.id }).catch(() => null),
+  ]);
+
   if (!tempChannel || tempChannel.ownerId !== interaction.user.id) {
     return interaction.followUp({
       embeds: [buildRoomEmbed('Owner only', 'Only the current room owner can use these controls.')],
@@ -36,16 +57,20 @@ export const handleMentionableSelectMenuInteraction = async (interaction: Mentio
   const channel = guild.channels.cache.get(tempChannel.channelId) as VoiceChannel | undefined;
   if (!channel) {
     return interaction.followUp({
-      embeds: [buildRoomEmbed('Voice channel missing') ],
+      embeds: [buildRoomEmbed('Voice channel missing')],
       ephemeral: true,
     });
   }
 
-  const settings = await GuildSettings.findOne({ guildId: guild.id }).catch(() => null);
   const targetId = interaction.values[0];
   const isRole = interaction.roles.has(targetId);
   const targetMember = guild.members.cache.get(targetId);
   const mention = `<@${isRole ? '&' : ''}${targetId}>`;
+  const executor = {
+    id: interaction.user.id,
+    tag: interaction.user.tag,
+    avatarUrl: interaction.user.displayAvatarURL(),
+  };
 
   try {
     if (interaction.customId === 'mentionable_opt_permit') {
@@ -58,6 +83,15 @@ export const handleMentionableSelectMenuInteraction = async (interaction: Mentio
       await channel.permissionOverwrites.edit(targetId, { Connect: true, ViewChannel: true });
 
       await refreshRoomPanel(channel, tempChannel, member, settings, ENV.DASHBOARD_URL || undefined);
+
+      void logEvent({
+        guild,
+        type: 'permissionChanges',
+        title: 'User / Role Permitted',
+        description: `${interaction.user} permitted ${mention} in \`${channel.name}\``,
+        color: 0x57f287,
+        executor,
+      }).catch(() => null);
 
       const permitMessage = tempChannel.isLocked
         ? `${mention} can now access the room.`
@@ -96,20 +130,31 @@ export const handleMentionableSelectMenuInteraction = async (interaction: Mentio
         .setURL(invite.url)
         .setStyle(ButtonStyle.Link)
         .setEmoji('🔗');
-        
+
       const row = new ActionRowBuilder<ButtonBuilder>().addComponents(joinBtn);
 
-      await targetMember.send({
-        embeds: [
-          buildRoomEmbed(
-            `${EMOJIS.INVITE} Voice room invite`,
-            `<@${interaction.user.id}> invited you to join **${channel.name}**.`,
-          ),
-        ],
-        components: [row],
-      }).catch(() => null);
+      await targetMember
+        .send({
+          embeds: [
+            buildRoomEmbed(
+              `${EMOJIS.INVITE} Voice room invite`,
+              `<@${interaction.user.id}> invited you to join **${channel.name}**.`,
+            ),
+          ],
+          components: [row],
+        })
+        .catch(() => null);
 
       await refreshRoomPanel(channel, tempChannel, member, settings, ENV.DASHBOARD_URL || undefined);
+      void logEvent({
+        guild,
+        type: 'interfaceUsage',
+        title: 'Voice Room Invite Sent',
+        description: `${interaction.user} invited ${mention} to \`${channel.name}\``,
+        color: 0x5865f2,
+        executor,
+      }).catch(() => null);
+
       return interaction.editReply({
         embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Invite created`, `Invite for <@${targetId}>: ${invite.url}`)],
         components: [],
@@ -129,18 +174,26 @@ export const handleMentionableSelectMenuInteraction = async (interaction: Mentio
       await channel.permissionOverwrites.edit(targetId, { Connect: false });
 
       if (!isRole && targetMember?.voice.channelId === channel.id) {
-        await targetMember.voice.disconnect('Rejected by room owner');
+        await targetMember.voice.disconnect('Rejected by room owner').catch(() => null);
       }
 
       if (isRole) {
         for (const [memberId, voiceMember] of channel.members) {
           if (voiceMember.roles.cache.has(targetId) && memberId !== tempChannel.ownerId) {
-            await voiceMember.voice.disconnect('Role rejected by room owner');
+            await voiceMember.voice.disconnect('Role rejected by room owner').catch(() => null);
           }
         }
       }
 
       await refreshRoomPanel(channel, tempChannel, member, settings, ENV.DASHBOARD_URL || undefined);
+      void logEvent({
+        guild,
+        type: 'permissionChanges',
+        title: 'User / Role Rejected',
+        description: `${interaction.user} rejected ${mention} from \`${channel.name}\``,
+        color: 0xed4245,
+        executor,
+      }).catch(() => null);
 
       const rejectMessage = tempChannel.isLocked
         ? `${mention} can no longer access the room.`
@@ -180,17 +233,33 @@ export const handleMentionableSelectMenuInteraction = async (interaction: Mentio
       await clearOwnershipWarning(guild, tempChannel, 'transferred').catch(() => null);
 
       await refreshRoomPanel(channel, tempChannel, targetMember, settings, ENV.DASHBOARD_URL || undefined);
+      void logEvent({
+        guild,
+        type: 'ownershipTransfer',
+        title: 'Ownership Transferred',
+        description: `${interaction.user} transferred ownership of \`${channel.name}\` to <@${targetId}>`,
+        color: 0x8b5cf6,
+        executor,
+      }).catch(() => null);
+
       await interaction.editReply({
         embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Ownership transferred`, `<@${targetId}> is now the owner of this room.`)],
         components: [],
       });
-      await channel.send({ embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} New room owner`, `<@${targetId}> is now the owner of this room.`)] }).catch(() => null);
+      await channel
+        .send({ embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} New room owner`, `<@${targetId}> is now the owner of this room.`)] })
+        .catch(() => null);
     }
   } catch (error: any) {
     console.error('[MentionableSelect] Error:', error);
     const errorMessage = error?.message || String(error);
     const payload = {
-      embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} Action failed`, `I could not apply that change.\n**Error Details:** \`${errorMessage}\`\n\nCheck my channel permissions (\`Manage Roles\`, \`Move Members\`) and try again.`)],
+      embeds: [
+        buildRoomEmbed(
+          `${EMOJIS.REFUSED} Action failed`,
+          `I could not apply that change.\n**Error Details:** \`${errorMessage}\`\n\nCheck my channel permissions (\`Manage Roles\`, \`Move Members\`) and try again.`,
+        ),
+      ],
       components: [],
     };
 

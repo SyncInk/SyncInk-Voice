@@ -25,6 +25,15 @@ import { sendWebhookMessage } from '../utils/webhook';
 import { logEvent } from '../utils/logger';
 import { ENV } from '../../config/config';
 
+const recentlyCreatedRooms = new Map<string, string>();
+
+const markRoomRecentlyCreated = (channelId: string, ownerId: string) => {
+  recentlyCreatedRooms.set(channelId, ownerId);
+  setTimeout(() => {
+    recentlyCreatedRooms.delete(channelId);
+  }, 5000).unref?.();
+};
+
 const getOwnerMember = async (guild: VoiceState['guild'], ownerId: string, fallback: VoiceState['member']) => {
   const cachedOwner = guild.members.cache.get(ownerId);
   if (cachedOwner) {
@@ -204,6 +213,10 @@ export const handleVoiceStateUpdate = async (
         }
       }
 
+      // Mark recently spawned before moving the creator so the subsequent voiceStateUpdate
+      // caused by moving them into their new channel doesn't double-refresh or double-log.
+      markRoomRecentlyCreated(newChannel.id, member.id);
+
       // Move member to the newly created channel
       try {
         await newState.setChannel(newChannel);
@@ -276,12 +289,14 @@ export const handleVoiceStateUpdate = async (
   }
 
   if (newState.channelId && member) {
+    const isInitialCreatorMove = recentlyCreatedRooms.get(newState.channelId) === member.id;
+
     const tempChannel = await TempChannel.findOne({ channelId: newState.channelId }).catch(() => null);
     const voiceChannel = guild.channels.cache.get(newState.channelId) as VoiceChannel | undefined;
 
     if (tempChannel && voiceChannel?.isVoiceBased()) {
       const owner = await getOwnerMember(guild, tempChannel.ownerId, member);
-      if (owner) {
+      if (owner && !isInitialCreatorMove) {
         if (!member.user.bot && tempChannel.ownerWarningExpiresAt && member.id === tempChannel.ownerId) {
           await clearOwnershipWarning(guild, tempChannel, 'returned');
         }
@@ -308,7 +323,7 @@ export const handleVoiceStateUpdate = async (
       }
     }
 
-    if (oldState.channelId !== newState.channelId && !isGeneratorChannel && !member.user.bot) {
+    if (oldState.channelId !== newState.channelId && !isGeneratorChannel && !member.user.bot && !isInitialCreatorMove) {
       await logEvent({
         guild,
         type: 'userMovement',
@@ -438,7 +453,7 @@ export const handleVoiceStateUpdate = async (
         (!oldSetup && settings?.setupChannelId === oldState.channelId)
       );
 
-      if (isLeavingGeneratorChannel) {
+      if (isLeavingGeneratorChannel && !(newState.channelId && recentlyCreatedRooms.has(newState.channelId))) {
         await logEvent({
           guild,
           type: 'userMovement',
@@ -447,7 +462,7 @@ export const handleVoiceStateUpdate = async (
           color: 0x95a5a6,
           executor: { id: member.id, tag: member.user.tag, avatarUrl: member.user.displayAvatarURL() },
         }).catch(() => null);
-      } else {
+      } else if (!isLeavingGeneratorChannel) {
         await logEvent({
           guild,
           type: 'userMovement',

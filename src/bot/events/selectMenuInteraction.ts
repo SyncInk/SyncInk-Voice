@@ -1,33 +1,30 @@
 import {
   ActionRowBuilder,
+  GuildMember,
   MentionableSelectMenuBuilder,
   ModalBuilder,
-  StringSelectMenuBuilder,
-  StringSelectMenuInteraction,
-  TextInputBuilder,
-  TextInputStyle,
-  TextChannel,
-  VoiceChannel,
-  ButtonBuilder,
-  ButtonStyle,
   OverwriteType,
   PermissionFlagsBits,
+  StringSelectMenuBuilder,
+  StringSelectMenuInteraction,
+  TextChannel,
+  TextInputBuilder,
+  TextInputStyle,
+  VoiceChannel,
 } from 'discord.js';
 import { TempChannel } from '../../database/models/TempChannel';
 import { GuildSettings } from '../../database/models/GuildSettings';
-import { sendWebhookMessage } from '../utils/webhook';
 import {
-  buildLookingForMembersEmbed,
   buildRoomEmbed,
-  clearOwnershipWarning,
+  enforceFeature,
   ensureRoomTextChannel,
   getCurrentGameName,
   getDisplayNameParts,
   refreshRoomPanel,
   toTextChannelName,
-  enforceFeature,
 } from '../utils/tempRoom';
-import { getPanelDropdowns, getPanelButtons } from '../utils/components';
+import { getPanelButtons, getPanelDropdowns } from '../utils/components';
+import { logEvent } from '../utils/logger';
 import { ENV } from '../../config/config';
 import { EMOJIS } from '../utils/emojis';
 
@@ -44,6 +41,8 @@ const REGION_OPTIONS = [
   { label: 'US South', value: 'us-south', emoji: '🇺🇸' },
   { label: 'US West', value: 'us-west', emoji: '🇺🇸' },
 ] as const;
+
+const MODAL_ACTIONS = new Set(['opt_rename', 'opt_status', 'opt_limit', 'opt_bitrate', 'opt_lfm']);
 
 const showTextModal = (
   interaction: StringSelectMenuInteraction,
@@ -66,27 +65,9 @@ const showTextModal = (
   }
 
   modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
-  return interaction.showModal(modal).catch(() => null);
-};
-
-const showRegionMenu = async (interaction: StringSelectMenuInteraction) => {
-  const regionMenu = new StringSelectMenuBuilder()
-    .setCustomId('menu_region')
-    .setPlaceholder('Select a voice region')
-    .addOptions(
-      REGION_OPTIONS.map((option) => ({
-        label: option.label,
-        value: option.value,
-        emoji: option.emoji,
-      })),
-    );
-
-  const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(regionMenu);
-  return interaction.reply({
-    embeds: [buildRoomEmbed(`${EMOJIS.EARTH} Select Voice Region`, 'Choose a region for your voice channel. The panel will stay open.')],
-    components: [row],
-    ephemeral: true,
-  });
+  return interaction.showModal(modal).then(() => {
+    void interaction.message?.edit({ components: [...getPanelDropdowns(), ...getPanelButtons()] }).catch(() => null);
+  }).catch(() => null);
 };
 
 const getTempChannelFromInteraction = async (interaction: StringSelectMenuInteraction) => {
@@ -101,77 +82,146 @@ const getTempChannelFromInteraction = async (interaction: StringSelectMenuIntera
 
 export const handleSelectMenuInteraction = async (interaction: StringSelectMenuInteraction) => {
   const guild = interaction.guild;
-  const member = guild?.members.cache.get(interaction.user.id);
+  if (!guild) return;
 
-  if (!guild || !member) {
-    return;
+  const value = interaction.values[0];
+  const isRegionChoice = interaction.customId === 'menu_region';
+  const isModalAction = !isRegionChoice && MODAL_ACTIONS.has(value);
+
+  // Immediately acknowledge Discord (<50ms) for all non-modal selections
+  if (isRegionChoice) {
+    await interaction.deferUpdate().catch(() => null);
+  } else if (!isModalAction) {
+    await interaction.deferReply({ ephemeral: true }).catch(() => null);
   }
 
-  const tempChannel = await getTempChannelFromInteraction(interaction);
+  const respond = (payload: Parameters<StringSelectMenuInteraction['editReply']>[0]) => {
+    if (interaction.deferred || interaction.replied) {
+      return interaction.editReply(payload).catch(() => null);
+    }
+    return interaction.reply({ ...(payload as any), ephemeral: true }).catch(() => null);
+  };
+
+  const member =
+    (interaction.member instanceof GuildMember ? interaction.member : null) ||
+    guild.members.cache.get(interaction.user.id) ||
+    (await guild.members.fetch(interaction.user.id).catch(() => null));
+
+  if (!member) {
+    return respond({
+      embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} Member unavailable`, 'Could not resolve your member profile.')],
+    });
+  }
+
+  // Fetch room (+ settings only when needed, keeping modal trigger latency minimal)
+  const needsSettings = !isModalAction || value === 'opt_lfm';
+  const [tempChannel, settings] = await Promise.all([
+    getTempChannelFromInteraction(interaction),
+    needsSettings ? GuildSettings.findOne({ guildId: guild.id }).catch(() => null) : Promise.resolve(null),
+  ]);
+
   if (!tempChannel) {
-    return interaction.reply({
+    return respond({
       embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} Temporary room not found`, 'This menu is not linked to an active temporary room.')],
-      ephemeral: true,
     });
   }
 
   const channel = guild.channels.cache.get(tempChannel.channelId) as VoiceChannel | undefined;
   if (!channel) {
-    return interaction.reply({
+    return respond({
       embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} Voice channel missing`, 'I could not find the voice channel for this room.')],
-      ephemeral: true,
     });
   }
 
-  const settings = await GuildSettings.findOne({ guildId: guild.id }).catch(() => null);
-  const value = interaction.values[0];
-
-  // Only edit message components if NOT showing a modal (showing a modal fails if the interaction message was updated)
-  const isModalAction = ['opt_rename', 'opt_status', 'opt_limit', 'opt_bitrate', 'opt_lfm'].includes(value);
+  // Reset select dropdown selection on the panel asynchronously without blocking modals
   if (!isModalAction && (interaction.customId.startsWith('menu_settings') || interaction.customId.startsWith('menu_users'))) {
-    interaction.message.edit({ components: [...getPanelDropdowns(), ...getPanelButtons()] }).catch(() => null);
+    void interaction.message?.edit({ components: [...getPanelDropdowns(), ...getPanelButtons()] }).catch(() => null);
   }
 
-  if (interaction.customId === 'menu_region') {
+  const executor = {
+    id: interaction.user.id,
+    tag: interaction.user.tag,
+    avatarUrl: interaction.user.displayAvatarURL(),
+  };
+
+  if (isRegionChoice) {
+    if (tempChannel.ownerId !== interaction.user.id) {
+      return interaction.followUp({
+        embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} Owner only`, 'Only the current room owner can use these controls.')],
+        ephemeral: true,
+      });
+    }
+
     const region = value === 'automatic' ? null : value;
-    await channel.setRTCRegion(region);
-    const label = value === 'automatic'
-      ? 'Automatic'
-      : REGION_OPTIONS.find((option) => option.value === value)?.label || value;
-    await interaction.update({
+    await channel.setRTCRegion(region).catch(() => null);
+    const label =
+      value === 'automatic'
+        ? 'Automatic'
+        : REGION_OPTIONS.find((option) => option.value === value)?.label || value;
+
+    await refreshRoomPanel(channel, tempChannel, member, settings, ENV.DASHBOARD_URL || undefined).catch(() => null);
+    void logEvent({
+      guild,
+      type: 'interfaceUsage',
+      title: 'Voice Region Updated',
+      description: `${interaction.user} changed voice region of \`${channel.name}\` to **${label}**`,
+      color: 0x06b6d4,
+      executor,
+    }).catch(() => null);
+
+    return interaction.editReply({
       embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Voice region updated`, `Region set to: **${label}**`)],
       components: [],
     });
-    return;
-  }
-
-  if (interaction.customId.startsWith('menu_settings') && value === 'opt_region') {
-    if (!(await enforceFeature(tempChannel, 'region', interaction))) return;
-    return showRegionMenu(interaction);
   }
 
   if (value === 'opt_claim') {
-    return interaction.reply({
+    return respond({
       embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} Disabled`, 'Ownership transfer is disabled on this server.')],
-      ephemeral: true,
     });
   }
 
   if (tempChannel.ownerId !== interaction.user.id) {
-    return interaction.reply({
+    return respond({
       embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} Owner only`, 'Only the current room owner can use these controls.')],
-      ephemeral: true,
     });
   }
 
   switch (value) {
+    case 'opt_region': {
+      if (!(await enforceFeature(tempChannel, 'region', interaction))) return;
+      const regionMenu = new StringSelectMenuBuilder()
+        .setCustomId('menu_region')
+        .setPlaceholder('Select a voice region')
+        .addOptions(
+          REGION_OPTIONS.map((option) => ({
+            label: option.label,
+            value: option.value,
+            emoji: option.emoji,
+          })),
+        );
+
+      const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(regionMenu);
+      return respond({
+        embeds: [buildRoomEmbed(`${EMOJIS.EARTH} Select Voice Region`, 'Choose a region for your voice channel.')],
+        components: [row],
+      });
+    }
+
     case 'opt_rename':
       if (!(await enforceFeature(tempChannel, 'rename', interaction))) return;
       return showTextModal(interaction, 'modal_rename', 'Rename Channel', 'input_name', 'New channel name');
 
     case 'opt_status':
       if (!(await enforceFeature(tempChannel, 'status', interaction))) return;
-      return showTextModal(interaction, 'modal_status', 'Set Voice Status', 'input_status', 'Status text (shown under channel name)', 'e.g. Chilling');
+      return showTextModal(
+        interaction,
+        'modal_status',
+        'Set Voice Status',
+        'input_status',
+        'Status text (shown under channel name)',
+        'e.g. Chilling',
+      );
 
     case 'opt_limit':
       if (!(await enforceFeature(tempChannel, 'userLimit', interaction))) return;
@@ -185,14 +235,11 @@ export const handleSelectMenuInteraction = async (interaction: StringSelectMenuI
       if (!(await enforceFeature(tempChannel, 'rename', interaction))) return;
       const gameName = getCurrentGameName(member);
       if (!gameName) {
-        await refreshRoomPanel(channel, tempChannel, member, settings, ENV.DASHBOARD_URL || undefined).catch(() => null);
-        return interaction.reply({
+        return respond({
           embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} No game detected`, 'I could not see a current game activity for you.')],
-          ephemeral: true,
         });
       }
 
-      await interaction.deferReply({ ephemeral: true }).catch(() => null);
       await channel.setName(gameName).catch(() => null);
       if (tempChannel.textChannelId) {
         const textChannel = guild.channels.cache.get(tempChannel.textChannelId) as TextChannel | undefined;
@@ -202,17 +249,39 @@ export const handleSelectMenuInteraction = async (interaction: StringSelectMenuI
       }
 
       await refreshRoomPanel(channel, tempChannel, member, settings, ENV.DASHBOARD_URL || undefined).catch(() => null);
-      return interaction.editReply({
-        embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Channel renamed`, `Name: ${gameName}`)],
+      void logEvent({
+        guild,
+        type: 'channelRenamed',
+        title: 'Channel Synced to Game',
+        description: `${interaction.user} renamed room to match game **${gameName}**`,
+        color: 0x5865f2,
+        executor,
+      }).catch(() => null);
+
+      return respond({
+        embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Channel renamed`, `Name: **${gameName}**`)],
       });
     }
 
     case 'opt_text': {
       if (!(await enforceFeature(tempChannel, 'textChannel', interaction))) return;
-      await interaction.deferReply({ ephemeral: true }).catch(() => null);
-      const textCh = await ensureRoomTextChannel(channel, tempChannel, 'Temporary voice room chat', getDisplayNameParts(member));
+      const textCh = await ensureRoomTextChannel(
+        channel,
+        tempChannel,
+        'Temporary voice room chat',
+        getDisplayNameParts(member),
+      );
       await refreshRoomPanel(channel, tempChannel, member, settings, ENV.DASHBOARD_URL || undefined).catch(() => null);
-      return interaction.editReply({
+      void logEvent({
+        guild,
+        type: 'interfaceUsage',
+        title: 'Text Chat Ready',
+        description: `${interaction.user} opened companion text chat ${textCh} for \`${channel.name}\``,
+        color: 0x06b6d4,
+        executor,
+      }).catch(() => null);
+
+      return respond({
         embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Text chat ready`, `Linked text chat: ${textCh}`)],
       });
     }
@@ -221,7 +290,7 @@ export const handleSelectMenuInteraction = async (interaction: StringSelectMenuI
       if (!(await enforceFeature(tempChannel, 'requestToJoin', interaction))) return;
       if (tempChannel.isLocked) {
         return interaction.reply({
-          embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} Channel Locked`, 'You cannot use the LFM feature while your voice channel is locked.')],
+          embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} Channel Locked`, 'You cannot use LFM while your voice channel is locked.')],
           ephemeral: true,
         });
       }
@@ -229,7 +298,12 @@ export const handleSelectMenuInteraction = async (interaction: StringSelectMenuI
       const lfmChannelId = settings?.lfmChannelId;
       if (!lfmChannelId) {
         return interaction.reply({
-          embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} LFM Channel Not Configured`, 'The LFM feature has not been configured. Ask your server administrator to set the LFM Channel in the dashboard.')],
+          embeds: [
+            buildRoomEmbed(
+              `${EMOJIS.REFUSED} LFM Channel Not Configured`,
+              'Ask your server administrator to set the LFM Channel in the dashboard.',
+            ),
+          ],
           ephemeral: true,
         });
       }
@@ -237,19 +311,21 @@ export const handleSelectMenuInteraction = async (interaction: StringSelectMenuI
       const lfmChannel = guild.channels.cache.get(lfmChannelId);
       if (!lfmChannel?.isTextBased()) {
         return interaction.reply({
-          embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} LFM Channel Error`, 'The configured LFM channel is invalid or missing. Ask your server administrator to update the settings.')],
+          embeds: [
+            buildRoomEmbed(
+              `${EMOJIS.REFUSED} LFM Channel Error`,
+              'The configured LFM channel is invalid or missing.',
+            ),
+          ],
           ephemeral: true,
         });
       }
 
-      const modal = new ModalBuilder()
-        .setCustomId('modal_lfm')
-        .setTitle('Looking For Members');
-
+      const modal = new ModalBuilder().setCustomId('modal_lfm').setTitle('Looking For Members');
       const msgInput = new TextInputBuilder()
         .setCustomId('input_lfm_msg')
         .setLabel('Custom Message (Optional)')
-        .setPlaceholder('Add a note like: "Looking for 2 more for Valorant Ranked!"')
+        .setPlaceholder('e.g. Looking for 2 more for Ranked!')
         .setStyle(TextInputStyle.Paragraph)
         .setRequired(false)
         .setMaxLength(300);
@@ -262,17 +338,18 @@ export const handleSelectMenuInteraction = async (interaction: StringSelectMenuI
         .setRequired(false)
         .setMaxLength(2);
 
-      const actionRow1 = new ActionRowBuilder<TextInputBuilder>().addComponents(msgInput);
-      const actionRow2 = new ActionRowBuilder<TextInputBuilder>().addComponents(limitInput);
-      modal.addComponents(actionRow1, actionRow2);
+      modal.addComponents(
+        new ActionRowBuilder<TextInputBuilder>().addComponents(msgInput),
+        new ActionRowBuilder<TextInputBuilder>().addComponents(limitInput),
+      );
 
-      await interaction.showModal(modal).catch(() => null);
-      return;
+      return interaction.showModal(modal).then(() => {
+        void interaction.message?.edit({ components: [...getPanelDropdowns(), ...getPanelButtons()] }).catch(() => null);
+      }).catch(() => null);
     }
 
     case 'opt_nsfw': {
       if (!(await enforceFeature(tempChannel, 'nsfw', interaction))) return;
-      await interaction.deferReply({ ephemeral: true }).catch(() => null);
       const nextValue = !tempChannel.isNsfw;
       tempChannel.isNsfw = nextValue;
       await tempChannel.save().catch(() => null);
@@ -286,16 +363,24 @@ export const handleSelectMenuInteraction = async (interaction: StringSelectMenuI
       }
 
       await refreshRoomPanel(channel, tempChannel, member, settings, ENV.DASHBOARD_URL || undefined).catch(() => null);
-      return interaction.editReply({
+      void logEvent({
+        guild,
+        type: 'interfaceUsage',
+        title: nextValue ? 'NSFW Enabled' : 'NSFW Disabled',
+        description: `${interaction.user} set NSFW to **${nextValue ? 'Enabled' : 'Disabled'}** on \`${channel.name}\``,
+        color: nextValue ? 0xef4444 : 0x10b981,
+        executor,
+      }).catch(() => null);
+
+      return respond({
         embeds: [buildRoomEmbed(nextValue ? `${EMOJIS.APPROVED} NSFW enabled` : `${EMOJIS.APPROVED} NSFW disabled`)],
       });
     }
 
     case 'opt_lock': {
       if (!(await enforceFeature(tempChannel, 'lock', interaction))) return;
-      await interaction.deferReply({ ephemeral: true }).catch(() => null);
       await channel.permissionOverwrites.edit(guild.roles.everyone, { Connect: false }).catch(() => null);
-      
+
       if (channel.parent) {
         const updates = [];
         for (const [id, overwrite] of channel.parent.permissionOverwrites.cache) {
@@ -312,14 +397,22 @@ export const handleSelectMenuInteraction = async (interaction: StringSelectMenuI
       tempChannel.isLocked = true;
       await tempChannel.save().catch(() => null);
       await refreshRoomPanel(channel, tempChannel, member, settings, ENV.DASHBOARD_URL || undefined).catch(() => null);
-      return interaction.editReply({ embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Channel locked`, 'No new users can join.')] });
+      void logEvent({
+        guild,
+        type: 'channelLocked',
+        title: 'Channel Locked',
+        description: `${interaction.user} locked \`${channel.name}\``,
+        color: 0xf59e0b,
+        executor,
+      }).catch(() => null);
+
+      return respond({ embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Channel locked`, 'No new users can join.')] });
     }
 
     case 'opt_unlock': {
       if (!(await enforceFeature(tempChannel, 'lock', interaction))) return;
-      await interaction.deferReply({ ephemeral: true }).catch(() => null);
       await channel.permissionOverwrites.edit(guild.roles.everyone, { Connect: null }).catch(() => null);
-      
+
       if (channel.parent) {
         const updates = [];
         for (const [id, overwrite] of channel.parent.permissionOverwrites.cache) {
@@ -336,14 +429,22 @@ export const handleSelectMenuInteraction = async (interaction: StringSelectMenuI
       tempChannel.isLocked = false;
       await tempChannel.save().catch(() => null);
       await refreshRoomPanel(channel, tempChannel, member, settings, ENV.DASHBOARD_URL || undefined).catch(() => null);
-      return interaction.editReply({ embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Channel unlocked`, 'Users can freely join.')] });
+      void logEvent({
+        guild,
+        type: 'channelUnlocked',
+        title: 'Channel Unlocked',
+        description: `${interaction.user} unlocked \`${channel.name}\``,
+        color: 0x57f287,
+        executor,
+      }).catch(() => null);
+
+      return respond({ embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Channel unlocked`, 'Users can freely join.')] });
     }
 
     case 'opt_hide': {
       if (!(await enforceFeature(tempChannel, 'ghost', interaction))) return;
-      await interaction.deferReply({ ephemeral: true }).catch(() => null);
       await channel.permissionOverwrites.edit(guild.roles.everyone, { ViewChannel: false }).catch(() => null);
-      
+
       if (channel.parent) {
         const updates = [];
         for (const [id, overwrite] of channel.parent.permissionOverwrites.cache) {
@@ -360,14 +461,22 @@ export const handleSelectMenuInteraction = async (interaction: StringSelectMenuI
       tempChannel.isHidden = true;
       await tempChannel.save().catch(() => null);
       await refreshRoomPanel(channel, tempChannel, member, settings, ENV.DASHBOARD_URL || undefined).catch(() => null);
-      return interaction.editReply({ embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Channel hidden`, 'Your channel is now invisible.')] });
+      void logEvent({
+        guild,
+        type: 'interfaceUsage',
+        title: 'Channel Hidden (Ghost)',
+        description: `${interaction.user} hid \`${channel.name}\``,
+        color: 0x8b5cf6,
+        executor,
+      }).catch(() => null);
+
+      return respond({ embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Channel hidden`, 'Your channel is now invisible.')] });
     }
 
     case 'opt_unhide': {
       if (!(await enforceFeature(tempChannel, 'ghost', interaction))) return;
-      await interaction.deferReply({ ephemeral: true }).catch(() => null);
       await channel.permissionOverwrites.edit(guild.roles.everyone, { ViewChannel: null }).catch(() => null);
-      
+
       if (channel.parent) {
         const updates = [];
         for (const [id, overwrite] of channel.parent.permissionOverwrites.cache) {
@@ -384,7 +493,18 @@ export const handleSelectMenuInteraction = async (interaction: StringSelectMenuI
       tempChannel.isHidden = false;
       await tempChannel.save().catch(() => null);
       await refreshRoomPanel(channel, tempChannel, member, settings, ENV.DASHBOARD_URL || undefined).catch(() => null);
-      return interaction.editReply({ embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Channel visible`, 'Your channel is now visible to everyone.')] });
+      void logEvent({
+        guild,
+        type: 'interfaceUsage',
+        title: 'Channel Visible',
+        description: `${interaction.user} made \`${channel.name}\` visible`,
+        color: 0x06b6d4,
+        executor,
+      }).catch(() => null);
+
+      return respond({
+        embeds: [buildRoomEmbed(`${EMOJIS.APPROVED} Channel visible`, 'Your channel is now visible to everyone.')],
+      });
     }
 
     case 'opt_permit':
@@ -402,19 +522,15 @@ export const handleSelectMenuInteraction = async (interaction: StringSelectMenuI
               ? 'Select a user to transfer ownership to'
               : 'Select a user or role to permit';
 
-      const select = new MentionableSelectMenuBuilder()
-        .setCustomId(`mentionable_${value}`)
-        .setPlaceholder(label);
-
+      const select = new MentionableSelectMenuBuilder().setCustomId(`mentionable_${value}`).setPlaceholder(label);
       const row = new ActionRowBuilder<MentionableSelectMenuBuilder>().addComponents(select);
-      return interaction.reply({
+      return respond({
         embeds: [buildRoomEmbed(label)],
         components: [row],
-        ephemeral: true,
       });
     }
 
     default:
-      return interaction.reply({ embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} Unknown option`)], ephemeral: true });
+      return respond({ embeds: [buildRoomEmbed(`${EMOJIS.REFUSED} Unknown option`)] });
   }
 };
